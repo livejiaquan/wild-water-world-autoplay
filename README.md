@@ -374,6 +374,8 @@ misclassification.
 | `waterbot/scan_videos.py` | Footage mining for unhandled screens |
 | `waterbot/audit.py` | Classify footage and render contact sheets for visual audit |
 | `waterbot/probe_frames.py` | OCR dump for a single image |
+| `waterbot/siege.py`, `siege_bot.py` | City-war screen reading and loop |
+| `docs/game-knowledge.md` | **Game knowledge base** (Chinese): screens, positions, OCR misreads, game rules and outside sources, each marked as measured or second-hand |
 | `tests/` | Regression suite and real-screen fixtures |
 
 ## Contributing

@@ -31,6 +31,8 @@ TIMER_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})")
 # 「空閒中」實測會被讀成「空間中」「空開中」（閒→間、開，形近字）
 IDLE_WORDS = ("空閒", "空間", "空開", "空闲", "空间", "空开")
 ROW_ZOOMS = (3, 4, 5)
+BUSY_WORDS = ("排隊", "排队", "行軍", "行军", "維修中", "维修中", "戰鬥中", "战斗中",
+              "佔領中", "占领中")
 # 維修鈕用顏色找的門檻。實測藍色色塊面積（佔右側那一塊的比例）：
 #   空閒＋維修鈕 0.196–0.202；倒數列的 >> 鈕 0.167–0.172；
 #   空閒且被勾選時只有藍色外框 0.076–0.092；其他 0
@@ -269,6 +271,10 @@ def _read_row_once(img, ay, ocr_fn, zoom):
             status = "garrison"
         elif "交戰" in t or "交战" in t:
             status = "battle"
+        elif any(k in t for k in BUSY_WORDS):
+            # 錄影裡沒看過，但遊戲協定裡艦隊還有這些狀態（GitHub
+            # 47167113/CrazyWaterWorld game-protocol.js）。當成在忙，不動它。
+            status = "battle"
         else:
             m = TIMER_RE.search(t)
             if m:
@@ -450,6 +456,13 @@ def _read_target_list(img, ocr_fn):
 COST_WORDS = ("加速", "花費", "花费", "消耗", "購買", "购买", "立即完成",
               "使用鑽石", "使用钻石")
 
+# 遇到就停下來通知人。都是「繼續點下去也沒用、或可能出事」的畫面：
+#   不足：汽油不夠維修、耐久不足（協定提示碼 51）、資源不足時常接著跳「用鑽石補」
+#   其他設備登入／重啟遊戲：帳號被擠掉。island-bot 的維護筆記特別寫了不要去點
+HALT_WORDS = ("不足", "其他設備", "其他设备", "其他裝置", "重啟遊戲", "重启游戏")
+# 「操作過於頻繁」（協定提示碼 70）：先停手一陣子再看
+SLOW_WORDS = ("頻繁", "频繁")
+
 SEND_BUTTON = "前往"      # 城市彈窗上派艦隊出去的那顆（使用者確認過）
 ATTACK_BUTTONS = ("進攻", "进攻")
 
@@ -485,6 +498,10 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     會顯示不完）。target 可以是 None，代表正中央是哪座城就派去哪座。
     """
     for text, *_ in items:
+        if any(w in text for w in HALT_WORDS):
+            return Action("stop", why=f"畫面出現「{text.strip()}」，停下來請人看")
+        if any(w in text for w in SLOW_WORDS):
+            return Action("wait", seconds=15, why=f"畫面出現「{text.strip()}」，先停手 15 秒")
         if any(w in text for w in COST_WORDS):
             return Action("stop", why=f"畫面出現「{text.strip()}」，可能要花錢，停下來")
 

@@ -164,6 +164,15 @@ check("「花費 50 鑽石」要停", siege.plan(siege.SiegeScreen("unknown"), "
 check("「加速」要停", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
                                 [("加速", 1, 1, 1.0)]).kind, "stop")
 
+print("\n── 協定裡的提示（汽油不足、帳號被擠掉、操作太頻繁）──")
+u = siege.SiegeScreen("fleets")
+check("汽油不足要停", siege.plan(u, None, [("汽油不足", 1, 1, 1.0)]).kind, "stop")
+check("耐久不足要停", siege.plan(u, None, [("艦隊耐久不足", 1, 1, 1.0)]).kind, "stop")
+check("其他設備登入要停",
+      siege.plan(u, None, [("您的帳號在其他設備登入", 1, 1, 1.0)]).kind, "stop")
+a = siege.plan(u, None, [("操作過於頻繁", 1, 1, 1.0)])
+check("操作頻繁先等", (a.kind, a.seconds >= 10), ("wait", True))
+
 print("\n── 讀不到「維修」兩個字時，靠顏色也要找到維修鈕 ──")
 # 使用者回報：畫面上明明有維修鈕，程式卻說「空閒・耐久沒滿」不去修。
 # 這裡故意把 OCR 讀到的「修」字全部丟掉，模擬那台電腦的情況。

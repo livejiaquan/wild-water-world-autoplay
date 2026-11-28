@@ -371,6 +371,8 @@ python3 waterbot/bot.py --max-clicks-per-min 20   # 一分鐘幾下算卡住
 | `waterbot/scan_videos.py` | 掃影片找沒處理到的畫面 |
 | `waterbot/audit.py` | 判讀影片並產生核對拼圖，供人目視稽核 |
 | `waterbot/probe_frames.py` | 印出單張圖的 OCR 結果 |
+| `waterbot/siege.py`、`siege_bot.py` | 城戰畫面判讀、城戰主迴圈 |
+| `docs/game-knowledge.md` | **遊戲知識庫**：畫面、座標、OCR 誤認、遊戲規則、外部資料，每條標明是實測還是外部 |
 | `tests/` | 回歸測試與真實畫面測試圖 |
 
 ## 授權
