@@ -251,6 +251,48 @@ check("點的位置離城市標籤 < 3% 畫面",
 s2 = siege.SiegeScreen("city", city="堡壘F2", buttons={"進攻": (100, 900)})
 check("敵城只有「進攻」鈕也會按", siege.plan(s2, None, centre_only=True).at, (100, 900))
 
+print("\n── 敵方城市彈窗：下方是「進攻」不是「前往」──")
+import numpy as np   # noqa: E402
+W, H = 600, 1000
+blank = np.zeros((H, W, 3), np.uint8)
+
+
+def fake(*texts):
+    """(字, x 比例, y 比例) -> OCR 結果"""
+    return [(t, int(x * W), int(y * H), 1.0) for t, x, y in texts]
+
+
+MAP = ("城戰進行中", 0.5, 0.08)
+ROW = [("集結", 0.3, 0.66), ("進攻", 0.7, 0.66)]
+s = siege.read(blank, fake(MAP, *ROW), ocr_fn=lambda *a, **k: [])
+check("沒讀到標題、下排有進攻 → 城市彈窗", s.kind, "city")
+a = siege.plan(s, None, centre_only=True)
+check("→ 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H))))
+a = siege.plan(s, "進攻營地F0", centre_only=True)
+check("有指定目標、標題讀不到 → 先不按（交給讀不清楚的備案）", a.kind, "wait")
+s = siege.read(blank, fake(MAP, ("进攻", 0.7, 0.66)), ocr_fn=lambda *a, **k: [])
+check("簡體「进攻」也認得", siege.go_button(s)[0] if s.kind == "city" else None, "進攻")
+
+s = siege.read(blank, fake(("城市：", 0.4, 0.40), *ROW), ocr_fn=lambda *a, **k: [])
+s.city = "進攻營地F0"           # 假裝標題讀到了
+a = siege.plan(s, None, centre_only=True)
+check("有標題的敵方彈窗 → 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H))))
+
+for name, texts in [
+        ("左側清單的「進攻營地F0」", [MAP, ("進攻營地F0", 0.1, 0.6)]),
+        ("清單裡只有「進攻」兩字（x 太左）", [MAP, ("進攻", 0.1, 0.6)]),
+        ("最下面聊天室的「進攻」", [MAP, ("進攻", 0.5, 0.92)]),
+        ("正中央的城市標籤", [MAP, ("進攻", 0.5, 0.51)]),
+        ("聊天裡的長句", [MAP, ("我們去進攻吧", 0.5, 0.7)])]:
+    s = siege.read(blank, fake(*texts), ocr_fn=lambda *a, **k: [])
+    check(f"{name} 不算彈窗", s.kind, "map")
+s = siege.read(blank, fake(("城市爭奪戰", 0.5, 0.25), ("進攻", 0.6, 0.7)),
+               ocr_fn=lambda *a, **k: [])
+check("城市爭奪戰面板裡的「進攻」字樣 → 還是面板", s.kind, "panel")
+s = siege.read(blank, fake(("城市：", 0.4, 0.40), ("前往", 0.7, 0.66), ("進攻", 0.5, 0.7)),
+               ocr_fn=lambda *a, **k: [])
+check("前往和進攻都有 → 前往優先", siege.go_button(s)[0], "前往")
+
 print("\n── 代號正規化（OCR 會把 1 讀成 I、0 讀成 O）──")
 check("EI = E1", siege.same_target("防守堡壘EI", "防守堡壘E1"), True)
 check("FO = F0", siege.same_target("進攻營地FO", "進攻營地F0"), True)

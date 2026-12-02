@@ -205,12 +205,13 @@ def main():
             wrong_city = (None, 0)
         if act.why == "城市標題沒讀清楚，再看一次":
             unclear_title += 1
-            if unclear_title >= UNCLEAR_TITLE_MAX and siege.SEND_BUTTON in screen.buttons:
+            go = siege.go_button(screen)
+            if unclear_title >= UNCLEAR_TITLE_MAX and go:
                 unclear_title = 0
-                # 彈窗是點正中央叫出來的，就是使用者對準的那座城
-                act = siege.Action("tap", screen.buttons[siege.SEND_BUTTON],
-                                   why=f"標題讀不清楚，但這是正中央的城市，"
-                                       f"按{siege.SEND_BUTTON}")
+                # 彈窗是點正中央叫出來的，就是使用者對準的那座城。
+                # 敵方城市是「進攻」不是「前往」，舊版這裡只認前往，會一直等。
+                act = siege.Action("tap", go[1],
+                                   why=f"標題讀不清楚，但這是正中央的城市，按{go[0]}")
         else:
             unclear_title = 0
 
@@ -287,7 +288,7 @@ def main():
             camera_on_city = True          # 出征完鏡頭還停在城市上
         elif "維修" in act.why:
             repairs += 1
-        elif "按前往" in act.why or "按進攻" in act.why:
+        elif act.why.endswith(("按前往", "按進攻")):
             # 鏡頭沒對準時，前往只會把鏡頭移過去；下一步改點正中央的城市
             camera_on_city = True
             go_presses += 1

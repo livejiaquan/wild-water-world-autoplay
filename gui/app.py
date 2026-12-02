@@ -27,6 +27,7 @@ OUT = os.path.join(WATERBOT, "out")
 
 # 視窗標題絕對不能含遊戲名稱（水世界、Water World…）：刷關程式是用名稱找遊戲視窗的，
 # 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
+LEFT_W = 440        # 左欄寬度（模式卡片、按鈕）
 WINDOW_TITLE = "刷關・城戰 控制台"
 
 TASK_NAMES = {"stage": "刷關", "siege": "城戰", "check": "檢查環境", "update": "更新程式"}
@@ -77,19 +78,29 @@ class App:
 
         root.title(WINDOW_TITLE)
         root.configure(bg=BG)
-        root.geometry("860x860")
-        root.minsize(760, 760)
+        # 筆電螢幕不高（13 吋常見 1440x900，扣掉選單列和 Dock 只剩 ~800），
+        # 所以版面改成左右兩欄：左邊設定和按鈕，右邊執行紀錄，整體矮很多。
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{min(1060, sw - 60)}x{min(700, sh - 110)}")
+        root.minsize(900, 620)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         # 不管視窗是怎麼關掉的（包括程式出錯），背景的程式都要跟著收工
         atexit.register(lambda: self.run.stop(wait=True))
         self._style_table()
 
-        self.page = tk.Frame(root, bg=BG, padx=26, pady=22)
+        self.page = tk.Frame(root, bg=BG, padx=22, pady=18)
         self.page.pack(fill="both", expand=True)
         self._build_header()
         self._build_footer()      # 先固定在最下面，視窗縮小時才不會被擠掉
+        cols = tk.Frame(self.page, bg=BG)
+        cols.pack(fill="both", expand=True)
+        self.left = tk.Frame(cols, bg=BG, width=LEFT_W)
+        self.left.pack(side="left", fill="y")
+        self.left.pack_propagate(False)
+        self.right = tk.Frame(cols, bg=BG)
+        self.right.pack(side="left", fill="both", expand=True, padx=(18, 0))
+        self._build_controls()    # 按鈕固定在左欄最下面
         self._build_mode_card()
-        self._build_controls()
         self._build_log()
 
         self.select_mode(0)
@@ -125,12 +136,12 @@ class App:
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
         self.seg = Segmented(self.page, ["刷關", "城戰", "通關紀錄"], self.select_mode,
-                             width=420, height=42)
-        self.seg.pack(anchor="w", pady=(18, 14))
+                             width=LEFT_W, height=40)
+        self.seg.pack(anchor="w", pady=(12, 12))
 
     def _build_mode_card(self):
-        outer, self.mode_card = card(self.page, padx=24, pady=20)
-        outer.pack(fill="x")
+        outer, self.mode_card = card(self.left, padx=20, pady=16)
+        outer.pack(side="top", fill="both", expand=True)
         self.mode_frames = {}
 
         # 刷關 ---------------------------------------------------------
@@ -138,7 +149,8 @@ class App:
         self.mode_frames["stage"] = f
         tk.Label(f, text="自動刷關", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
         tk.Label(f, text="一直刷下去，直到你按結束。看不懂的畫面一律不點，會停下來等你。",
-                 bg=CARD, fg=MUTED, font=font(13)).pack(anchor="w", pady=(4, 14))
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(4, 14))
         flow = tk.Frame(f, bg=CARD)
         flow.pack(anchor="w")
         for i, step in enumerate(("開戰", "跳過", "下一關／再戰一次")):
@@ -158,19 +170,20 @@ class App:
         tk.Label(head, text="台灣時間 19:00–20:00", bg=mix(CARD, BLUE, 0.18), fg=BLUE,
                  font=font(12), padx=10, pady=2).pack(side="left", padx=12)
         tk.Label(f, text="只派耐久滿的艦隊；受損的按維修等它修好，不加速、不花鑽石。",
-                 bg=CARD, fg=MUTED, font=font(13)).pack(anchor="w", pady=(4, 12))
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(4, 8))
         steps = tk.Frame(f, bg=CARD)
         steps.pack(anchor="w")
         for i, s in enumerate(("點左邊清單上的目標", "按「前往」", "確認城市停在畫面正中央，再按開始"), 1):
             row = tk.Frame(steps, bg=CARD)
-            row.pack(anchor="w", pady=2)
+            row.pack(anchor="w", pady=1)
             c = tk.Canvas(row, width=24, height=24, bg=CARD, highlightthickness=0)
             c.create_oval(2, 2, 22, 22, fill=mix(CARD, ACCENT, 0.25), outline="")
             c.create_text(12, 12, text=str(i), fill=ACCENT, font=font(11, "bold"))
             c.pack(side="left")
             tk.Label(row, text=s, bg=CARD, fg=TEXT, font=font(13)).pack(side="left", padx=(10, 0))
         form = tk.Frame(f, bg=CARD)
-        form.pack(anchor="w", pady=(16, 0))
+        form.pack(anchor="w", pady=(10, 0))
         tk.Label(form, text="目標名稱（選填）", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=0, sticky="w")
         tk.Label(form, text="收工時間", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=1, sticky="w", padx=(18, 0))
         self.target = tk.StringVar()
@@ -178,7 +191,7 @@ class App:
         entry(form, self.target, 16).grid(row=1, column=0, sticky="w", pady=(4, 0))
         entry(form, self.until, 7).grid(row=1, column=1, sticky="w", padx=(18, 0), pady=(4, 0))
         self.siege_dry = tk.BooleanVar()
-        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(14, 0))
+        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(10, 0))
 
         # 通關紀錄 -----------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -187,39 +200,39 @@ class App:
         grid.pack(fill="x")
         self.stat_vars = {}
         for i, name in enumerate(records.summarize([]).keys()):
-            cell = tk.Frame(grid, bg=CARD_HI, padx=16, pady=10)
-            cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 10, 0),
-                      pady=(0 if i < 3 else 10, 0))
+            cell = tk.Frame(grid, bg=CARD_HI, padx=10, pady=8)
+            cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 8, 0),
+                      pady=(0 if i < 3 else 8, 0))
             grid.columnconfigure(i % 3, weight=1)
             v = tk.StringVar(value="—")
             tk.Label(cell, textvariable=v, bg=CARD_HI, fg=ACCENT if i == 0 else TEXT,
-                     font=font(22, "bold")).pack(anchor="w")
+                     font=font(18, "bold")).pack(anchor="w")
             tk.Label(cell, text=name, bg=CARD_HI, fg=MUTED, font=font(12)).pack(anchor="w")
             self.stat_vars[name] = v
         tbl = tk.Frame(f, bg=CARD)
         tbl.pack(fill="x", pady=(14, 0))
         cols = ("關卡", "通過時間", "花了多久", "試了幾次")
-        self.table = ttk.Treeview(tbl, columns=cols, show="headings", height=5, style="Rec.Treeview")
-        for c, w in zip(cols, (90, 170, 120, 100)):
+        self.table = ttk.Treeview(tbl, columns=cols, show="headings", height=4, style="Rec.Treeview")
+        for c, w in zip(cols, (64, 130, 96, 74)):
             self.table.heading(c, text=c)
             self.table.column(c, width=w, anchor="center")
         self.table.pack(fill="x", expand=True)
 
     def _build_controls(self):
-        bar = tk.Frame(self.page, bg=BG)
-        bar.pack(fill="x", pady=(16, 14))
+        bar = tk.Frame(self.left, bg=BG)
+        bar.pack(side="bottom", fill="x", pady=(14, 0))
         self.btn_start = RoundButton(bar, "▶  開始刷關", self.on_start, GREEN,
-                                     width=220, height=50, size=16, bg=BG)
-        self.btn_pause = RoundButton(bar, "暫停", self.on_pause, AMBER, width=130,
-                                     height=50, style="outline", bg=BG)
-        self.btn_stop = RoundButton(bar, "結束", self.on_stop, RED, width=130,
-                                    height=50, style="outline", bg=BG)
+                                     width=196, height=48, size=16, bg=BG)
+        self.btn_pause = RoundButton(bar, "暫停", self.on_pause, AMBER, width=110,
+                                     height=48, style="outline", bg=BG)
+        self.btn_stop = RoundButton(bar, "結束", self.on_stop, RED, width=110,
+                                    height=48, style="outline", bg=BG)
         self.btn_start.pack(side="left")
-        self.btn_pause.pack(side="left", padx=(12, 0))
-        self.btn_stop.pack(side="left", padx=(12, 0))
+        self.btn_pause.pack(side="left", padx=(10, 0))
+        self.btn_stop.pack(side="left", padx=(10, 0))
 
     def _build_log(self):
-        outer, inner = card(self.page, padx=0, pady=0)
+        outer, inner = card(self.right, padx=0, pady=0)
         outer.pack(fill="both", expand=True)
         head = tk.Frame(inner, bg=CARD, padx=16, pady=10)
         head.pack(fill="x")

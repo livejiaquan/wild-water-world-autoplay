@@ -173,4 +173,10 @@ def click_bg(win, px, py, scale=1.0, restore_cursor=True):
         time.sleep(0.03)
     if before is not None:
         Quartz.CGWarpMouseCursorPosition(before)
+        # 瞬移游標後 macOS 會把真的滑鼠移動擋掉約 0.25 秒，使用者會覺得
+        # 滑鼠每隔一下就卡住、跳一下。重新綁定滑鼠和游標可以馬上解除。
+        try:
+            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        except Exception:   # noqa: BLE001 — 舊版 macOS 沒有也不影響點擊
+            pass
     return int(gx), int(gy)
