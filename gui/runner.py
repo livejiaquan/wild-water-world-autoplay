@@ -85,8 +85,10 @@ class Runner:
             cmd.append("--dry-run")
         self._spawn("stage", cmd, WATERBOT)
 
-    def start_siege(self, target=None, until="20:00", dry_run=False):
+    def start_siege(self, target=None, until="20:00", dry_run=False, online_reward=True):
         cmd = [self.python, "-u", "siege_bot.py", "--until", until]
+        if not online_reward:
+            cmd.append("--no-online-reward")
         if target:
             cmd += ["--target", target]
         if dry_run:

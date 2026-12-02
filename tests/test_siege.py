@@ -249,9 +249,12 @@ for name in ("lowres_war_panel", "lowres_war_panel2"):
     h, w = img.shape[:2]
     check(f"{name} 認成面板", sc.kind, "panel")
     # 右上角紅色 ✕ 目視在 (0.88, 0.20)
-    check(f"{name} 點的是右上角 ✕",
-          a.kind == "tap" and abs(a.at[0] / w - 0.88) < 0.03
-          and abs(a.at[1] / h - 0.20) < 0.03, True)
+    check(f"{name} 找到右上角 ✕",
+          abs(sc.close_at[0] / w - 0.88) < 0.03 and abs(sc.close_at[1] / h - 0.20) < 0.03, True)
+    # 面板1 有可以領的在線獎勵寶箱，先點寶箱（細節在 test_online_reward.py）
+    want = "城戰在線獎勵可以領了，點寶箱" if name == "lowres_war_panel" else \
+        "城市爭奪戰面板，按右上角 ✕ 關掉"
+    check(f"{name} 的動作", a.why, want)
 # 鏡頭停在城市上：點的位置要落在「堡壘F2」標籤上（OCR 量到 0.49, 0.51）
 img = cv2.imread(os.path.join(FIX, "lowres_map_on_city.jpg"))
 sc = siege.read(img, want_list=False)

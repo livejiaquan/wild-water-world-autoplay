@@ -6,6 +6,7 @@
     ./waterbot/.venv/bin/python gui/app.py
 """
 import atexit
+import json
 import os
 import re
 import subprocess
@@ -24,6 +25,25 @@ from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # 
 sys.path.insert(0, WATERBOT)
 CLEARS = os.path.join(ROOT, "通關紀錄.txt")
 OUT = os.path.join(WATERBOT, "out")
+# 介面的開關記在這裡（out/ 不會被更新蓋掉）。關掉在線獎勵後，下次開介面還是關的。
+SETTINGS = os.path.join(OUT, "gui_settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        with open(SETTINGS, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except OSError:
+        pass
 
 # 視窗標題絕對不能含遊戲名稱（水世界、Water World…）：刷關程式是用名稱找遊戲視窗的，
 # 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
@@ -191,8 +211,14 @@ class App:
         self.until = tk.StringVar(value="20:00")
         entry(form, self.target, 16).grid(row=1, column=0, sticky="w", pady=(4, 0))
         entry(form, self.until, 7).grid(row=1, column=1, sticky="w", padx=(18, 0), pady=(4, 0))
+        # 在線獎勵開關：出問題時關掉它，派兵完全不受影響（就是原本的城戰）
+        self.online_reward = tk.BooleanVar(value=load_settings().get("online_reward", True))
+        self.online_reward.trace_add("write", lambda *_: save_settings(
+            dict(load_settings(), online_reward=bool(self.online_reward.get()))))
+        Toggle(f, "順便領城戰在線獎勵（有問題就取消勾選，派兵照常）",
+               self.online_reward).pack(anchor="w", pady=(10, 0))
         self.siege_dry = tk.BooleanVar()
-        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(10, 0))
+        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(6, 0))
 
         # 通關紀錄 -----------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -343,7 +369,8 @@ class App:
                     messagebox.showwarning("看不懂", "「收工時間」請寫成 20:00 這種格式。")
                     return
                 self.run.start_siege(target=self.target.get().strip() or None,
-                                     until=until, dry_run=self.siege_dry.get())
+                                     until=until, dry_run=self.siege_dry.get(),
+                                     online_reward=self.online_reward.get())
         except Exception as e:            # noqa: BLE001
             messagebox.showerror("沒辦法開始", str(e))
             return
