@@ -205,12 +205,13 @@ def main():
             wrong_city = (None, 0)
         if act.why == "城市標題沒讀清楚，再看一次":
             unclear_title += 1
-            if unclear_title >= UNCLEAR_TITLE_MAX and siege.SEND_BUTTON in screen.buttons:
+            go = siege.go_button(screen)
+            # 沒設目標時不用比對標題：彈窗是點正中央叫出來的，就是使用者對準的那座城。
+            # 有設目標才多等幾次，確認標題對得上。
+            if go and (not args.target or unclear_title >= UNCLEAR_TITLE_MAX):
                 unclear_title = 0
-                # 彈窗是點正中央叫出來的，就是使用者對準的那座城
-                act = siege.Action("tap", screen.buttons[siege.SEND_BUTTON],
-                                   why=f"標題讀不清楚，但這是正中央的城市，"
-                                       f"按{siege.SEND_BUTTON}")
+                act = siege.Action("tap", go[1],
+                                   why=f"標題讀不清楚，但這是正中央的城市，按{go[0]}")
         else:
             unclear_title = 0
 

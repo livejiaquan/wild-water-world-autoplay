@@ -40,8 +40,9 @@ ROW_Y = (300, 500, 700)
 
 
 class FakeGame:
-    def __init__(self, go_ever_opens=True, centred=True, near=True):
+    def __init__(self, go_ever_opens=True, centred=True, near=True, enemy=False):
         self.kind = "map"
+        self.enemy = enemy            # 敵方城市：鈕是「進攻」，標題讀不到
         self.centred = centred        # 鏡頭是否精準對準城市
         self.near = near              # 沒精準對準，但正中央還點得到城市
         self.go_ever_opens = go_ever_opens
@@ -61,6 +62,9 @@ class FakeGame:
                         x.update(status="idle", bar=0.99)
             if self.kind == "map":
                 return SiegeScreen("map", targets={"防守堡壘F2": TARGET_AT},
+                                   size=(W, H))
+            if self.kind == "city" and self.enemy:
+                return SiegeScreen("city", city=None, buttons={"進攻": GO_AT},
                                    size=(W, H))
             if self.kind == "city":
                 return SiegeScreen("city", city="堡壘F2",
@@ -222,6 +226,17 @@ print("\n── 有指定目標而且對得上 ──")
 game = FakeGame(centred=True)
 finished, _ = run(game, target="防守堡壘F2")
 common(game)
+
+print("\n── 敵方城市：彈窗只有「進攻」，標題讀不清楚，沒設目標 ──")
+game = FakeGame(centred=True, enemy=True)
+finished, _ = run(game)
+check("有按進攻", any(at == GO_AT for _, at in game.log), True)
+common(game)
+
+print("\n── 敵方城市＋有設目標，標題一直讀不清楚：等幾次後還是按進攻 ──")
+game = FakeGame(centred=True, enemy=True)
+finished, _ = run(game, seconds=4.0, target="進攻營地F0")
+check("有按進攻", any(at == GO_AT for _, at in game.log), True)
 
 print("\n── 壞掉的情況：前往永遠只移鏡頭、不開出征畫面 ──")
 game = FakeGame(go_ever_opens=False)

@@ -344,6 +344,39 @@ def _find(items, *keys):
     return None
 
 
+def _is_attack(text):
+    """是不是「進攻」那顆鈕。OCR 常把第一個字讀錯（进攻、谁攻、進玫…），
+    所以只要是短短一段、含「攻」、又不是「進攻堡壘F2」這種城市名就算。"""
+    t = re.sub(r"\s+", "", text)
+    if any(k in t for k in ATTACK_BUTTONS):
+        return len(t) <= 4 and not split_target(t)
+    return 0 < len(t) <= 3 and "攻" in t
+
+
+def _popup_buttons(items, w, h):
+    """城市彈窗下排的按鈕 -> 位置。進攻鈕一律記在 ATTACK_KEY 底下。"""
+    buttons = {}
+    low = [i for i in items if i[2] / h > 0.55]
+    for key in ("集結", "徵募", "守軍", "前往"):
+        hit = _find(low, key)
+        if hit:
+            buttons[key] = (hit[1], hit[2])
+    # 進攻鈕的位置沒在錄影裡量過，範圍放寬一點；但排除左側目標清單
+    for text, cx, cy, conf in items:
+        if 0.25 < cx / w < 0.85 and cy / h > 0.45 and _is_attack(text):
+            buttons[ATTACK_KEY] = (cx, cy)
+            break
+    return buttons
+
+
+def go_button(screen):
+    """城市彈窗上「派兵」的那顆：前往優先，沒有就用進攻。回傳 (名稱, 位置) 或 None。"""
+    for key in (SEND_BUTTON, ATTACK_KEY):
+        if key in screen.buttons:
+            return key, screen.buttons[key]
+    return None
+
+
 def read(img, items=None, ocr_fn=ocr, want_list=True):
     """判讀城戰相關畫面。items 是整張 OCR 結果（已經讀過就傳進來省一次）。
 
@@ -379,14 +412,15 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
 
     # ---- 城市彈窗
     title = _find(items, "城市：", "城市:")
+    buttons = _popup_buttons(items, w, h)
     if title:
         name = _read_title(img, title, ocr_fn)
-        buttons = {}
-        for key in ("集結", "徵募", "守軍", "前往", "進攻", "进攻"):
-            hit = _find([i for i in items if i[2] / h > 0.55], key)
-            if hit:
-                buttons[key] = (hit[1], hit[2])
         return SiegeScreen(kind="city", city=name, buttons=buttons, size=(w, h))
+    # 敵方城市的彈窗標題可能沒讀到「城市：」（或根本長得不一樣）。
+    # 舊版這時會當成地圖、一直點正中央，彈窗開著卻永遠不按「進攻」。
+    # 正中央附近有一顆單獨的「進攻」鈕就當成彈窗，標題算不確定。
+    if ATTACK_KEY in buttons:
+        return SiegeScreen(kind="city", city=None, buttons=buttons, size=(w, h))
 
     # ---- 「城市爭奪戰」總覽面板（今日城戰任務、在線獎勵）
     # 實測 IMG_8939 141–204 秒一直開著。它也有「城戰進行中」字樣，
@@ -465,6 +499,7 @@ SLOW_WORDS = ("頻繁", "频繁")
 
 SEND_BUTTON = "前往"      # 城市彈窗上派艦隊出去的那顆（使用者確認過）
 ATTACK_BUTTONS = ("進攻", "进攻")
+ATTACK_KEY = "進攻"       # 不管 OCR 讀成哪種寫法，buttons 裡一律用這個名字
 
 # 「前往」在鏡頭還沒對準城市時只會把鏡頭移過去、關掉彈窗，不會開出征畫面；
 # 鏡頭已經在城市上時才會開出征畫面。實測影片 IMG_8927：5.8 秒按前往只移了
@@ -538,15 +573,10 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
             return Action("wait", seconds=0.3, why="城市標題沒讀清楚，再看一次")
         if target and not same_target(screen.city, target):
             return Action("reset", why=f"開到的是「{screen.city}」，不是「{target}」")
-        if SEND_BUTTON in screen.buttons:
-            return Action("tap", screen.buttons[SEND_BUTTON],
-                          why=f"城市是「{screen.city}」，按{SEND_BUTTON}")
-        # 敵方城市的彈窗可能是「進攻」而不是「前往」（GitHub 上 fkssj 的
-        # 城戰腳本先找進攻、找不到才找前往）。我們的錄影只有防守城市，沒驗證過。
-        for key in ATTACK_BUTTONS:
-            if key in screen.buttons:
-                return Action("tap", screen.buttons[key],
-                              why=f"城市是「{screen.city}」，按進攻（等同前往）")
+        # 敵方城市的彈窗是「進攻」而不是「前往」，按下去一樣進選擇艦隊
+        go = go_button(screen)
+        if go:
+            return Action("tap", go[1], why=f"城市是「{screen.city}」，按{go[0]}")
         return Action("wait", seconds=1, why="城市彈窗還沒完全出現")
 
     if screen.kind == "panel":
