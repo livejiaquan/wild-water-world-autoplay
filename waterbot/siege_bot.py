@@ -39,7 +39,9 @@ SETTLE = 0.6            # 點完等畫面動畫跑完再看（彈窗、視窗切
 SAME_BEFORE_FRONT = 3   # 同一個動作重複幾次畫面都沒變，改用前景點擊
 SAME_BEFORE_WARN = 8    # 重複幾次就跳通知
 MAX_TAPS_PER_MIN = 40
-GO_WITHOUT_DIALOG = 4   # 連按幾次「前往」都沒出現艦隊視窗，就判定流程卡住
+GO_WITHOUT_DIALOG = 4   # 連按幾次前往／進攻都沒出現艦隊視窗，就先緩一緩再試
+GO_LOOP_PAUSE = 10      # 緩多久（不結束：使用者回報試 5 次就收工，整場城戰白費）
+GO_FRONT_AFTER = 1      # 前往／進攻按過幾次沒效，下一次改用前景點擊
 WRONG_CITY_CONFIRM = 2  # 連續幾次讀到同一個「錯的城市」才算數（實測 F 會被讀成 P）
 UNCLEAR_TITLE_MAX = 6   # 標題連續幾次讀不清楚，就當成正中央那座城、直接按前往
 CENTRE_MISS_WARN = 4    # 點正中央幾次都沒叫出彈窗，就通知使用者把鏡頭移回城市
@@ -122,6 +124,17 @@ def main():
     waiting_since = None     # 從什麼時候開始一直沒有可派的艦隊
     last_wait_shot = 0.0
     reason = "正常結束"
+    attack_shot = False      # 這次執行有沒有存過「按進攻」的圖
+    blocked_note = None      # 上次說過的「被蓋住」（不重複洗版）
+
+    def nap_until_stop(seconds):
+        """睡一段時間，切小段檢查 STOP 檔。回傳 False 代表要收工。"""
+        end = time.time() + seconds
+        while time.time() < end:
+            if os.path.exists(STOP_FILE):
+                return False
+            time.sleep(0.2)
+        return True
 
     while running:
         if os.path.exists(STOP_FILE):
@@ -257,10 +270,17 @@ def main():
             continue
 
         # ---- 點下去 ----
-        if covered_by(win, act.at[0], act.at[1], scale):
-            log.line(f"「{act.why}」的位置被別的視窗蓋住，先不點")
+        blockers = covered_by(win, act.at[0], act.at[1], scale)
+        if blockers:
+            # 截圖看得到被蓋住的按鈕，點擊卻會點到上面那個視窗，所以不點。
+            # 要說出來：之前只寫進 log，畫面上只看到「按進攻」卻沒反應。
+            if blocked_note != (act.why, blockers[0]):
+                blocked_note = (act.why, blockers[0])
+                log.say(f"要點的位置被「{blockers[0]}」蓋住了，先不點。"
+                        f"請把那個視窗移開，別擋到遊戲")
             time.sleep(1)
             continue
+        blocked_note = None
         taps = [t for t in taps if time.time() - t < 60]
         if len(taps) >= MAX_TAPS_PER_MIN:
             log.say("一分鐘內點太多下都沒進展，先緩 30 秒")
@@ -277,7 +297,14 @@ def main():
             log.line(f"（乾跑）想點 {act.at}：{act.why}")
             time.sleep(1.5)
             continue
-        if same >= SAME_BEFORE_FRONT:
+        is_go = act.why.endswith(("按前往", "按進攻"))
+        if is_go and act.why.endswith("按進攻") and not attack_shot:
+            # 第一次按進攻時留一張圖和當時讀到的字，萬一沒點到才查得出位置
+            attack_shot = True
+            log.snapshot(img, "siege_attack", items, f"按進攻，點在 {act.at}")
+        # 背景點擊對某些按鈕沒效（使用者回報：彈窗出來了、進攻卻沒被按下去），
+        # 前往／進攻按過一次沒開出艦隊視窗，就改成把遊戲帶到前景再點
+        if same >= SAME_BEFORE_FRONT or (is_go and go_presses >= GO_FRONT_AFTER):
             click_front(win, act.at[0], act.at[1], scale)
         else:
             click_bg(win, act.at[0], act.at[1], scale)
@@ -293,11 +320,14 @@ def main():
             camera_on_city = True
             go_presses += 1
             if go_presses > GO_WITHOUT_DIALOG:
-                log.say(f"連按 {go_presses} 次前往都沒出現艦隊視窗，先停下來")
-                log.snapshot(img, "siege_go_loop", items, "前往一直沒開出艦隊視窗")
-                notify("城戰派兵", "按前往一直沒出現出征畫面，需要看一下")
-                reason = "前往一直沒開出艦隊視窗"
-                break
+                log.say(f"連按 {go_presses} 次前往／進攻都沒出現艦隊視窗，"
+                        f"先等 {GO_LOOP_PAUSE} 秒再試（不會結束）")
+                log.snapshot(img, "siege_go_loop", items, "前往／進攻一直沒開出艦隊視窗")
+                notify("城戰派兵", "按前往／進攻一直沒出現出征畫面，可能要看一下")
+                go_presses = 0
+                if not nap_until_stop(GO_LOOP_PAUSE):
+                    reason = "看到 STOP 檔"
+                    break
         elif act.why.startswith("鏡頭已經在城市上"):
             centre_misses += 1
             if centre_misses >= CENTRE_MISS_WARN:

@@ -267,7 +267,7 @@ ROW = [("集結", 0.3, 0.66), ("進攻", 0.7, 0.66)]
 s = siege.read(blank, fake(MAP, *ROW), ocr_fn=lambda *a, **k: [])
 check("沒讀到標題、下排有進攻 → 城市彈窗", s.kind, "city")
 a = siege.plan(s, None, centre_only=True)
-check("→ 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H))))
+check("→ 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H) - int(0.033 * H))))
 a = siege.plan(s, "進攻營地F0", centre_only=True)
 check("有指定目標、標題讀不到 → 先不按（交給讀不清楚的備案）", a.kind, "wait")
 s = siege.read(blank, fake(MAP, ("进攻", 0.7, 0.66)), ocr_fn=lambda *a, **k: [])
@@ -276,7 +276,7 @@ check("簡體「进攻」也認得", siege.go_button(s)[0] if s.kind == "city" e
 s = siege.read(blank, fake(("城市：", 0.4, 0.40), *ROW), ocr_fn=lambda *a, **k: [])
 s.city = "進攻營地F0"           # 假裝標題讀到了
 a = siege.plan(s, None, centre_only=True)
-check("有標題的敵方彈窗 → 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H))))
+check("有標題的敵方彈窗 → 按進攻", (a.kind, a.at), ("tap", (int(0.7 * W), int(0.66 * H) - int(0.033 * H))))
 
 for name, texts in [
         ("左側清單的「進攻營地F0」", [MAP, ("進攻營地F0", 0.1, 0.6)]),

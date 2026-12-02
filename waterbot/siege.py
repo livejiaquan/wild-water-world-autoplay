@@ -352,15 +352,16 @@ def _popup_buttons(items, w, h):
     「進攻」要整段字就是進攻，而且在畫面中間那一帶：左側清單有
     「進攻營地F0」、最下面聊天室和任務也可能有「進攻」字樣，不能誤點。"""
     low = [i for i in items if i[2] / h > 0.55]
+    lift = int(ICON_ABOVE_LABEL * h)
     buttons = {}
     for key in ("集結", "徵募", "守軍", SEND_BUTTON):
         hit = _find(low, key)
         if hit:
-            buttons[key] = (hit[1], hit[2])
+            buttons[key] = (hit[1], hit[2] - lift)
     for text, cx, cy, conf in low:
         if (re.sub(r"\s+", "", text) in ATTACK_BUTTONS
                 and 0.25 < cx / w < 0.85 and cy / h < 0.84):
-            buttons[ATTACK_KEY] = (cx, cy)
+            buttons[ATTACK_KEY] = (cx, cy - lift)
             break
     return buttons
 
@@ -500,6 +501,11 @@ SLOW_WORDS = ("頻繁", "频繁")
 SEND_BUTTON = "前往"      # 城市彈窗上派艦隊出去的那顆（使用者確認過）
 ATTACK_BUTTONS = ("進攻", "进攻")
 ATTACK_KEY = "進攻"       # 不管 OCR 讀成哪種寫法，buttons 裡都用這個名字
+# 彈窗的按鈕是圓形圖示，字寫在圖示**下面**。點字的中心會落在圓圈外，
+# 使用者實機截圖（12/2 城戰）：點了五次「進攻」的字，彈窗動都沒動。
+# 量了兩張圖：字的中心比圓圈中心低 0.032（錄影 664x1440）、0.036（她的 Mac），
+# 圓圈半徑約 0.026，所以往上 0.033 會落在圓圈正中間附近。
+ICON_ABOVE_LABEL = 0.033
 
 # 「前往」在鏡頭還沒對準城市時只會把鏡頭移過去、關掉彈窗，不會開出征畫面；
 # 鏡頭已經在城市上時才會開出征畫面。實測影片 IMG_8927：5.8 秒按前往只移了

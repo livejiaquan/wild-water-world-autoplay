@@ -27,7 +27,8 @@ OUT = os.path.join(WATERBOT, "out")
 
 # 視窗標題絕對不能含遊戲名稱（水世界、Water World…）：刷關程式是用名稱找遊戲視窗的，
 # 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
-LEFT_W = 440        # 左欄寬度（模式卡片、按鈕）
+WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較小的）
+LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
 WINDOW_TITLE = "刷關・城戰 控制台"
 
 TASK_NAMES = {"stage": "刷關", "siege": "城戰", "check": "檢查環境", "update": "更新程式"}
@@ -78,11 +79,12 @@ class App:
 
         root.title(WINDOW_TITLE)
         root.configure(bg=BG)
-        # 筆電螢幕不高（13 吋常見 1440x900，扣掉選單列和 Dock 只剩 ~800），
-        # 所以版面改成左右兩欄：左邊設定和按鈕，右邊執行紀錄，整體矮很多。
+        # 佔螢幕右半邊、上下拉滿：遊戲放左半邊，介面才不會蓋住遊戲的按鈕
+        # （被蓋住的按鈕截圖看得到、卻點不到）。
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{min(1060, sw - 60)}x{min(700, sh - 110)}")
-        root.minsize(900, 620)
+        w, h = min(WIN_W, sw // 2), min(900, sh - 100)
+        root.geometry(f"{w}x{h}+{sw - w}+30")
+        root.minsize(520, 600)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         # 不管視窗是怎麼關掉的（包括程式出錯），背景的程式都要跟著收工
         atexit.register(lambda: self.run.stop(wait=True))
@@ -92,14 +94,12 @@ class App:
         self.page.pack(fill="both", expand=True)
         self._build_header()
         self._build_footer()      # 先固定在最下面，視窗縮小時才不會被擠掉
-        cols = tk.Frame(self.page, bg=BG)
-        cols.pack(fill="both", expand=True)
-        self.left = tk.Frame(cols, bg=BG, width=LEFT_W)
-        self.left.pack(side="left", fill="y")
-        self.left.pack_propagate(False)
-        self.right = tk.Frame(cols, bg=BG)
-        self.right.pack(side="left", fill="both", expand=True, padx=(18, 0))
-        self._build_controls()    # 按鈕固定在左欄最下面
+        # 上：模式卡片和按鈕（固定高度）；下：執行紀錄（拿剩下的空間）
+        self.left = tk.Frame(self.page, bg=BG)
+        self.left.pack(side="top", fill="x")
+        self.right = tk.Frame(self.page, bg=BG)
+        self.right.pack(side="top", fill="both", expand=True, pady=(14, 0))
+        self._build_controls()
         self._build_mode_card()
         self._build_log()
 
@@ -141,7 +141,7 @@ class App:
 
     def _build_mode_card(self):
         outer, self.mode_card = card(self.left, padx=20, pady=16)
-        outer.pack(side="top", fill="both", expand=True)
+        outer.pack(side="top", fill="x")
         self.mode_frames = {}
 
         # 刷關 ---------------------------------------------------------
@@ -241,7 +241,7 @@ class App:
         tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
         body = tk.Frame(inner, bg="#0a0e13")
         body.pack(fill="both", expand=True)
-        self.log = tk.Text(body, height=8, wrap="word", state="disabled",
+        self.log = tk.Text(body, height=6, wrap="word", state="disabled",
                            font=(MONO, 12), relief="flat", bd=0,
                            background="#0a0e13", foreground="#c9d4df",
                            insertbackground=TEXT, padx=16, pady=12,
