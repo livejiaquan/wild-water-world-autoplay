@@ -12,6 +12,9 @@
     彈窗  → 按「前往」→ 選擇艦隊（鏡頭沒對準時前往只會移鏡頭，再點一次中央）
     艦隊  → 受損的按「維修」、完好空閒的勾選 → 出征
            → 都在忙就留在視窗裡等倒數
+    在線獎勵（每天 7 檔，領完一檔才開始算下一檔的時間）：
+           開始時、以及面板上倒數到了，在地圖上點「城戰」圖示打開面板
+           → 有可以領的寶箱就點 → 點掉「恭喜獲得」→ 記下一檔的倒數 → ✕ 關面板
 
 只派完好的艦隊、維修只等不加速、不碰任何要花鑽石的東西。
 跟刷關程式（bot.py）完全分開，互不影響。
@@ -45,6 +48,10 @@ UNCLEAR_TITLE_MAX = 6   # 標題連續幾次讀不清楚，就當成正中央那
 CENTRE_MISS_WARN = 4    # 點正中央幾次都沒叫出彈窗，就通知使用者把鏡頭移回城市
 CENTRE_MISS_PAUSE = 5   # 之後每次點正中央之間等幾秒（不要一直亂點地圖）
 UNKNOWN_WARN = 30       # 連續幾秒看不懂畫面就通知（不亂點，等人處理）
+REWARD_OPEN_RETRY = 60  # 點了城戰圖示卻沒看到面板，多久後再試
+REWARD_RECHECK = 180    # 面板上沒有可領、也讀不到倒數時，多久後再看一次
+REWARD_EMPTY_MAX = 3    # 連續幾次都這樣，就當今天領完了，不再打開面板
+REWARD_TAP_MAX = 3      # 同一次面板點寶箱幾次都沒跳「恭喜獲得」，先關面板回去派兵
 
 running = True
 
@@ -68,6 +75,8 @@ def main():
                     help="幾點自動收工（預設 20:00，台灣時間城戰結束）")
     ap.add_argument("--app", default=",".join(APP_HINTS))
     ap.add_argument("--dry-run", action="store_true", help="只說它想做什麼，不點")
+    ap.add_argument("--no-online-reward", action="store_true",
+                    help="不要自動領城戰在線獎勵")
     args = ap.parse_args()
 
     if args.target and not siege.split_target(args.target):
@@ -100,6 +109,8 @@ def main():
     log.say("只派耐久滿的艦隊；受損的按維修等它修好（不加速、不花鑽石）")
     if kb.ok:
         log.say("按 空白鍵 暫停／繼續，按 q 結束")
+    if not args.no_online_reward:
+        log.say("會順便領城戰在線獎勵（倒數到了才打開面板，不影響派兵）")
     if args.dry_run:
         log.say("** 乾跑模式：只說它想做什麼，不會真的點 **")
 
@@ -122,6 +133,12 @@ def main():
     waiting_since = None     # 從什麼時候開始一直沒有可派的艦隊
     last_wait_shot = 0.0
     reason = "正常結束"
+    # 在線獎勵：什麼時候該打開面板看（一開始就看一次，第 1 檔城戰一開始就能領）
+    next_reward = float("inf") if args.no_online_reward else time.time()
+    reward_empty = 0         # 連續幾次打開面板都沒有可領、也沒有倒數
+    panel_open = False       # 這次打開的面板已經讀過了（面板開著的每一幀只算一次）
+    rewards = 0              # 這次領到幾檔（點寶箱後有跳「恭喜獲得」）
+    chest_taps = 0           # 這次面板上點了幾次寶箱還沒看到「恭喜獲得」
 
     while running:
         if os.path.exists(STOP_FILE):
@@ -178,6 +195,32 @@ def main():
         if screen.kind == "city" and screen.city and screen.city != city_seen:
             city_seen = screen.city
             log.line(f"彈窗城市：{screen.city}")
+        if screen.kind == "panel" and screen.online and screen.online.found:
+            o = screen.online
+            if o.ready_at:
+                if chest_taps < REWARD_TAP_MAX:
+                    next_reward = time.time()   # 馬上領，領完回到面板再看倒數
+            elif not panel_open:
+                if o.wait is not None:
+                    next_reward = time.time() + o.wait + 2
+                    reward_empty = 0
+                    log.say(f"下一個在線獎勵還要 {o.wait // 60} 分 {o.wait % 60} 秒")
+                else:
+                    reward_empty += 1
+                    if reward_empty >= REWARD_EMPTY_MAX:
+                        next_reward = float("inf")
+                        log.say("面板上沒有可以領的、也沒有倒數，今天的在線獎勵應該領完了")
+                    else:
+                        next_reward = time.time() + REWARD_RECHECK
+                panel_open = True
+        elif screen.kind != "reward":
+            panel_open = False
+        if screen.kind == "reward" and chest_taps:
+            rewards += 1                        # 點完寶箱跳出「恭喜獲得」= 領到了
+            log.say(f"✅ 領到在線獎勵（這次第 {rewards} 檔）")
+            chest_taps = 0
+        elif screen.kind == "map":
+            chest_taps = 0
         if screen.kind == "unknown":
             unknown_since = unknown_since or time.time()
             if time.time() - unknown_since > UNKNOWN_WARN and not unknown_warned:
@@ -191,7 +234,15 @@ def main():
             unknown_since, unknown_warned = None, False
         act = siege.plan(screen, args.target, middle,
                          camera_on_city=camera_on_city,
-                         center_tries=center_tries, centre_only=True)
+                         center_tries=center_tries, centre_only=True,
+                         open_panel=time.time() >= next_reward)
+
+        # 寶箱點了好幾次都沒反應（可能認錯了寶箱）：不要卡在這裡，先回去派兵
+        if act.why.startswith("城戰在線獎勵可以領了") and chest_taps >= REWARD_TAP_MAX:
+            log.snapshot(img, "siege_reward_stuck", items, "寶箱點了沒反應")
+            next_reward = time.time() + REWARD_RECHECK
+            act = siege.Action("tap", screen.close_at,
+                               why=f"寶箱點了 {chest_taps} 次都沒反應，先關面板回去派兵")
 
         # 標題讀成別的城市：先確認不是讀錯字。實測「堡壘F2」被讀成「堡壘P2」
         if act.kind == "reset":
@@ -288,6 +339,10 @@ def main():
             camera_on_city = True          # 出征完鏡頭還停在城市上
         elif "維修" in act.why:
             repairs += 1
+        elif act.why.startswith("打開城戰面板"):
+            next_reward = time.time() + REWARD_OPEN_RETRY   # 沒打開的話晚點再試
+        elif act.why.startswith("城戰在線獎勵可以領了"):
+            chest_taps += 1
         elif act.why.endswith(("按前往", "按進攻")):
             # 鏡頭沒對準時，前往只會把鏡頭移過去；下一步改點正中央的城市
             camera_on_city = True
@@ -312,8 +367,8 @@ def main():
 
     kb.restore()
     log.say(f"收工：{reason}")
-    log.say(f"這次共派出 {sends} 支艦隊、維修 {repairs} 次")
-    log.finish({"出征": sends, "維修": repairs}, reason)
+    log.say(f"這次共派出 {sends} 支艦隊、維修 {repairs} 次、領了 {rewards} 檔在線獎勵")
+    log.finish({"出征": sends, "維修": repairs, "在線獎勵": rewards}, reason)
     return 0
 
 

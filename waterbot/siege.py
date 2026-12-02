@@ -300,6 +300,8 @@ class SiegeScreen:
     toast: str | None = None      # 例如「未選擇任何艦隊」
     size: tuple = (0, 0)          # 截圖的 (寬, 高)
     titled: bool = True           # 城市彈窗有讀到「城市：」標題
+    online: "OnlineReward | None" = None   # 城市爭奪戰面板裡的「城戰在線獎勵」那一排
+    war_icon: tuple | None = None # 地圖上方「城戰」圖示（點了開城市爭奪戰面板）
 
 
 def _read_title(img, title, ocr_fn):
@@ -420,7 +422,8 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
     if panel:
         head = _find(items, "城市爭奪戰", "城市争夺战")
         top_y = head[2] if head else panel[2] - 0.14 * h
-        return SiegeScreen(kind="panel", close_at=_close_x(img, top_y), size=(w, h))
+        return SiegeScreen(kind="panel", close_at=_close_x(img, top_y),
+                           online=read_online_reward(img, items), size=(w, h))
 
     # ---- 沒讀到「城市：」標題的彈窗（使用者回報：敵方城市點正中央後有彈窗，
     # 程式卻不按下方的「進攻」）。標題讀不到時舊版會當成地圖，一直點正中央，
@@ -439,7 +442,94 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
         return SiegeScreen(kind="unknown", size=(w, h))
     return SiegeScreen(kind="map",
                        targets=_read_target_list(img, ocr_fn) if want_list else {},
-                       size=(w, h))
+                       war_icon=_war_icon(items, w, h), size=(w, h))
+
+
+# --------------------------------------------------------------- 城戰在線獎勵
+# 城市爭奪戰面板中間有一排寶箱「城戰在線獎勵」（實測 lowres_war_panel*.jpg）：
+#   已領   金色整圈 + 綠色勾勾
+#   可以領 金色整圈、沒有勾勾、底下沒有倒數
+#   倒數中 黑框上只有一小段金色弧線，底下寫 00:03:31
+#   還沒開 黑框、灰色寶箱
+# 國服數值表（📄 47167113/CrazyWaterWorld world-online-tables.json）：每天 7 檔，
+# 從「上一檔領完」起算分別要等 0/1/2/3/4/5/5 分鐘。lowres_reward.jpg 那張
+# 「種子 10K、功勳 12K、科技點 8000、汽油 17K、鑽石 60」正好是第 4 檔的雙倍，
+# 所以國際服也是這張表。
+WAIT_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2})")
+RING_GREEN_MIN = 0.03     # 金圈範圍內綠色佔比 >= 這個算已領（實測已領 0.086–0.089、可領 0）
+
+
+@dataclass
+class OnlineReward:
+    found: bool = False            # 有讀到「城戰在線獎勵」這一排
+    ready_at: tuple | None = None  # 可以領的寶箱位置
+    claimed: int = 0               # 畫面上看得到幾個已領的（這排會左右捲，不是總數）
+    wait: int | None = None        # 下一個寶箱還要等幾秒
+
+
+def read_online_reward(img, items):
+    """讀面板裡的「城戰在線獎勵」那一排。
+
+    位置不用固定比例：上界是「城戰在線獎勵」標題，下界是下一個標題
+    「占領城池可獲得獎勵」，寶箱就在兩個標題中間。
+    """
+    h, w = img.shape[:2]
+    # 只認「城戰在線」：最下面那行「盟主和副盟主可獲得雙倍在線獎勵」也有「在線獎」
+    head = _find(items, "城戰在線", "城战在线")
+    if not head:
+        return OnlineReward()
+    foot = _find(items, "占領城池", "佔領城池", "占领城池")
+    gap = foot[2] - head[2] if foot and foot[2] > head[2] else 0.105 * h
+    y0, y1 = int(head[2] + 0.11 * gap), int(head[2] + 0.88 * gap)
+    out = OnlineReward(found=True)
+
+    for text, cx, cy, conf in items:
+        m = WAIT_RE.search(re.sub(r"\s+", "", text))
+        if m and head[2] < cy < head[2] + gap:
+            out.wait = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+
+    band = img[y0:y1]
+    if band.size == 0:
+        return out
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    gold = ((H >= 18) & (H <= 34) & (S >= 140) & (V >= 170)).astype(np.uint8)
+    green = (H >= 40) & (H <= 85) & (S >= 120) & (V >= 150)
+
+    # 金圈常被勾勾或寶箱切成上下兩段，左右重疊的合併成一個
+    n, _, st, _ = cv2.connectedComponentsWithStats(gold)
+    boxes = sorted([list(st[i, :4]) for i in range(1, n) if st[i, 4] >= 15],
+                   key=lambda b: b[0])
+    groups = []
+    for x, y, bw, bh in boxes:
+        for g in groups:
+            if x < g[2] and x + bw > g[0]:
+                g[:] = [min(g[0], x), min(g[1], y), max(g[2], x + bw), max(g[3], y + bh)]
+                break
+        else:
+            groups.append([x, y, x + bw, y + bh])
+
+    for gx0, gy0, gx1, gy1 in sorted(groups):
+        bw, bh = gx1 - gx0, gy1 - gy0
+        # 整圈才算：夠高、接近正圓。倒數中的那一小段弧線、被捲到邊緣只剩半個的都不算
+        if bh < 0.6 * (y1 - y0) or not 0.7 <= bw / bh <= 1.4:
+            continue
+        if green[gy0:gy1, gx0:gx1].mean() >= RING_GREEN_MIN:
+            out.claimed += 1
+        elif out.ready_at is None:
+            out.ready_at = (int((gx0 + gx1) / 2), int(y0 + (gy0 + gy1) / 2))
+    return out
+
+
+def _war_icon(items, w, h):
+    """地圖上方的「城戰」圖示。字在圖示正下方，點字上面一點的圖。
+
+    只認剛好兩個字「城戰」：左下的「城戰進行中」、聊天室的「…城戰中…」都不是。"""
+    for text, cx, cy, conf in items:
+        if (re.sub(r"\s+", "", text) in ("城戰", "城战")
+                and cy < 0.3 * h and 0.15 * w < cx < 0.7 * w):
+            return int(cx), int(cy - 0.025 * h)
+    return None
 
 
 # 同一塊清單用幾種不同的裁切寬度與放大倍率各讀一次。
@@ -519,7 +609,7 @@ class Action:
 
 
 def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
-         centre_only=False):
+         centre_only=False, open_panel=False):
     """看目前畫面，決定**下一個**動作。一次只回一個，做完要重新看畫面。
 
     原則：
@@ -527,6 +617,9 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
         「維修」、艦隊列（勾選或取消勾選）、「出征」。其餘一律不點。
       * 維修只按「維修」，從不加速、不花鑽石。
       * 只有完好（空閒、沒有倒數、沒有維修鈕）的艦隊會被派出去。
+
+    open_panel=True：在線獎勵該看了，地圖上先點「城戰」圖示打開城市爭奪戰面板。
+    面板上有可以領的寶箱就點它（不管是不是程式自己打開的）。
 
     centre_only=True 是「使用者自己把鏡頭移到目標城市上」的模式：
     地圖上一律點畫面正中央叫彈窗，不去讀、不去點左側清單（清單太長
@@ -584,12 +677,16 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
         return Action("wait", seconds=1, why="城市彈窗還沒完全出現")
 
     if screen.kind == "panel":
+        if screen.online and screen.online.ready_at:
+            return Action("tap", screen.online.ready_at, why="城戰在線獎勵可以領了，點寶箱")
         return Action("tap", screen.close_at, why="城市爭奪戰面板，按右上角 ✕ 關掉")
 
     if screen.kind == "reward":
         return Action("tap", screen.close_at, why="獎勵畫面，點空白處關掉")
 
     if screen.kind == "map":
+        if open_panel and screen.war_icon:
+            return Action("tap", screen.war_icon, why="打開城戰面板，看在線獎勵")
         # 鏡頭已經停在城市上（剛按過前往、或剛出征完）：直接點正中央的城市
         if screen.size[0] and (centre_only
                                or (camera_on_city and center_tries < CENTER_TRIES)):
