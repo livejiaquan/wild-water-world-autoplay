@@ -46,6 +46,7 @@ bot.click_bg = lambda *a, **k: (clicks.append(1), print(f"CLICK {len(clicks)}", 
 bot.covered_by = lambda *a, **k: []
 bot.find_windows = lambda **k: [WIN]
 bot.STOP_FILE = os.path.join(bot.OUT, "STOP")
+bot.PAUSE_FILE = os.path.join(bot.OUT, "PAUSE")
 sys.argv = ["bot.py", "--interval", "0.05", "--max-clicks-per-min", "100000",
             "--max-stuck", "600"]
 bot.main()
@@ -110,6 +111,25 @@ try:
         fails.append(f"繼續後應該恢復點擊，卻還是 {d}")
     if "繼續" not in buf:
         fails.append("繼續時應該要有提示訊息")
+
+    # 圖形介面的暫停：放 PAUSE 檔，拿掉就繼續
+    pausef = os.path.join(tmp, "PAUSE")
+    open(pausef, "w").close()
+    pump(1.0)
+    e = clicks_so_far()
+    pump(2.0)
+    f = clicks_so_far()
+    print(f"放 PAUSE 檔後：再過 2 秒，點擊數 {e} -> {f}")
+    if f != e:
+        fails.append(f"PAUSE 檔在的時候不應該點擊，卻從 {e} 增加到 {f}")
+    if "介面按了暫停" not in buf:
+        fails.append("PAUSE 檔暫停時應該要有提示訊息")
+    os.remove(pausef)
+    pump(2.0)
+    g = clicks_so_far()
+    print(f"拿掉 PAUSE 檔後：點擊數 {f} -> {g}")
+    if g <= f:
+        fails.append(f"拿掉 PAUSE 檔後應該恢復點擊，卻還是 {g}")
 
     os.write(m, b"q")                      # 結束
     pump(3.0)

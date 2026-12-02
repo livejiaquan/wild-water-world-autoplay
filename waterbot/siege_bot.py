@@ -33,6 +33,7 @@ from winio import click_bg, click_front, covered_by, grab, img_scale
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 STOP_FILE = os.path.join(HERE, "STOP")
+PAUSE_FILE = os.path.join(HERE, "PAUSE")   # 圖形介面的暫停，拿掉就繼續
 
 SETTLE = 0.6            # 點完等畫面動畫跑完再看（彈窗、視窗切換比刷關慢）
 SAME_BEFORE_FRONT = 3   # 同一個動作重複幾次畫面都沒變，改用前景點擊
@@ -103,6 +104,7 @@ def main():
         log.say("** 乾跑模式：只說它想做什麼，不會真的點 **")
 
     paused = False
+    file_paused = False
     last_why, same = None, 0
     warned = False
     taps, sends, repairs = [], 0, 0
@@ -128,6 +130,12 @@ def main():
         if datetime.now() >= until:
             reason = f"到 {args.until} 了，城戰結束"
             break
+        want = os.path.exists(PAUSE_FILE)
+        if want != file_paused:
+            file_paused = want
+            if want != paused:
+                paused = want
+                log.say("⏸  已暫停（介面按了暫停）" if paused else "▶️  繼續（介面按了繼續）")
         k = kb.get()
         if k == "q":
             reason = "按了 q"

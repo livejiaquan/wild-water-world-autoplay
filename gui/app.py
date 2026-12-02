@@ -1,0 +1,428 @@
+"""刷關・城戰 控制台 — 圖形介面。
+
+只是一層外殼：按「開始」就在背景跑原本的 bot.py（刷關）或 siege_bot.py（城戰），
+畫面下方即時顯示它的輸出。遊戲判讀、點擊邏輯都在 waterbot/ 裡，這裡一行都不碰。
+
+    ./waterbot/.venv/bin/python gui/app.py
+"""
+import atexit
+import os
+import re
+import subprocess
+import sys
+import tkinter as tk
+from datetime import datetime
+from tkinter import messagebox, ttk
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import records                     # noqa: E402
+from runner import ROOT, WATERBOT, Runner   # noqa: E402
+from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # noqa: E402
+                     GREEN, MONO, MUTED, RED, TEXT, RoundButton, Segmented,
+                     Toggle, card, entry, font, link, mix, rounded_rect)
+
+sys.path.insert(0, WATERBOT)
+CLEARS = os.path.join(ROOT, "通關紀錄.txt")
+OUT = os.path.join(WATERBOT, "out")
+
+# 視窗標題絕對不能含遊戲名稱（水世界、Water World…）：刷關程式是用名稱找遊戲視窗的，
+# 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
+WINDOW_TITLE = "刷關・城戰 控制台"
+
+TASK_NAMES = {"stage": "刷關", "siege": "城戰", "check": "檢查環境", "update": "更新程式"}
+MODES = ("stage", "siege", "records")
+MAX_LOG_LINES = 3000
+TIME_RE = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
+
+
+def find_game():
+    """找遊戲視窗，回傳 (找到沒, 說明)。跟刷關程式用同一份名稱清單，但排除自己。"""
+    try:
+        from bot import APP_HINTS
+        from winio import find_windows
+    except Exception as e:                # noqa: BLE001
+        return False, f"無法檢查視窗（{type(e).__name__}）"
+    hints = [h.lower() for h in APP_HINTS]
+    for w in find_windows(min_size=300):
+        if w["pid"] == os.getpid():
+            continue
+        if any(h in (w["owner"] + " " + w["title"]).lower() for h in hints):
+            return True, f"已連上遊戲視窗  {w['w']}×{w['h']}"
+    return False, "沒看到遊戲視窗，請先打開遊戲（不要縮到最小）"
+
+
+class Pill(tk.Canvas):
+    """狀態膠囊：圓點 + 文字，底色是狀態色的淡色版。"""
+
+    def __init__(self, master, bg=BG):
+        super().__init__(master, width=150, height=34, bg=bg, highlightthickness=0)
+        self.set("待命", FAINT)
+
+    def set(self, text, color):
+        self.delete("all")
+        w = 150
+        rounded_rect(self, 1, 1, w - 1, 33, 16, fill=mix(BG, color, 0.16),
+                     outline=mix(BG, color, 0.45))
+        self.create_oval(16, 12, 26, 22, fill=color, outline="")
+        self.create_text(36, 17, text=text, anchor="w", fill=TEXT, font=font(13, "bold"))
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.run = Runner()
+        self.started_at = None            # 這次按「開始」的時間，算「這次執行」用
+        self.clears_mtime = None
+        self.mode = "stage"
+
+        root.title(WINDOW_TITLE)
+        root.configure(bg=BG)
+        root.geometry("860x860")
+        root.minsize(760, 760)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        # 不管視窗是怎麼關掉的（包括程式出錯），背景的程式都要跟著收工
+        atexit.register(lambda: self.run.stop(wait=True))
+        self._style_table()
+
+        self.page = tk.Frame(root, bg=BG, padx=26, pady=22)
+        self.page.pack(fill="both", expand=True)
+        self._build_header()
+        self._build_footer()      # 先固定在最下面，視窗縮小時才不會被擠掉
+        self._build_mode_card()
+        self._build_controls()
+        self._build_log()
+
+        self.select_mode(0)
+        self.sync_buttons()
+        self.refresh_game()
+        self.refresh_records()
+        self.tick()
+
+    # ---- 版面 -----------------------------------------------------
+    def _style_table(self):
+        st = ttk.Style()
+        st.theme_use("clam")      # aqua 主題不讓表格換顏色
+        st.configure("Rec.Treeview", background=CARD, fieldbackground=CARD,
+                     foreground=TEXT, rowheight=30, borderwidth=0, font=font(13),
+                     bordercolor=CARD, lightcolor=CARD, darkcolor=CARD)
+        st.layout("Rec.Treeview", [("Rec.Treeview.treearea", {"sticky": "nswe"})])  # 拿掉外框
+        st.configure("Rec.Treeview.Heading", background=CARD_HI, foreground=MUTED,
+                     relief="flat", borderwidth=0, font=font(12, "bold"))
+        st.map("Rec.Treeview", background=[("selected", mix(CARD, ACCENT, 0.25))])
+        st.map("Rec.Treeview.Heading", background=[("active", CARD_HI)])
+        # 不放捲軸（Tk 的捲軸在深色底上很突兀），用滑鼠滾輪／觸控板捲動
+
+    def _build_header(self):
+        top = tk.Frame(self.page, bg=BG)
+        top.pack(fill="x")
+        left = tk.Frame(top, bg=BG)
+        left.pack(side="left")
+        tk.Label(left, text="刷關・城戰 控制台", bg=BG, fg=TEXT,
+                 font=font(22, "bold")).pack(anchor="w")
+        self.game_label = tk.Label(left, text="", bg=BG, fg=MUTED, font=font(12))
+        self.game_label.pack(anchor="w", pady=(2, 0))
+        self.pill = Pill(top)
+        self.pill.pack(side="right", anchor="n", pady=(4, 0))
+
+        self.seg = Segmented(self.page, ["刷關", "城戰", "通關紀錄"], self.select_mode,
+                             width=420, height=42)
+        self.seg.pack(anchor="w", pady=(18, 14))
+
+    def _build_mode_card(self):
+        outer, self.mode_card = card(self.page, padx=24, pady=20)
+        outer.pack(fill="x")
+        self.mode_frames = {}
+
+        # 刷關 ---------------------------------------------------------
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["stage"] = f
+        tk.Label(f, text="自動刷關", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
+        tk.Label(f, text="一直刷下去，直到你按結束。看不懂的畫面一律不點，會停下來等你。",
+                 bg=CARD, fg=MUTED, font=font(13)).pack(anchor="w", pady=(4, 14))
+        flow = tk.Frame(f, bg=CARD)
+        flow.pack(anchor="w")
+        for i, step in enumerate(("開戰", "跳過", "下一關／再戰一次")):
+            if i:
+                tk.Label(flow, text="→", bg=CARD, fg=FAINT, font=font(14)).pack(side="left", padx=8)
+            tk.Label(flow, text=step, bg=CARD_HI, fg=TEXT, font=font(13),
+                     padx=12, pady=5).pack(side="left")
+        self.stage_dry = tk.BooleanVar()
+        Toggle(f, "乾跑：只說要點哪裡，不真的點（測試用）", self.stage_dry).pack(anchor="w", pady=(18, 0))
+
+        # 城戰 ---------------------------------------------------------
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["siege"] = f
+        head = tk.Frame(f, bg=CARD)
+        head.pack(fill="x")
+        tk.Label(head, text="城戰自動派兵", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
+        tk.Label(head, text="台灣時間 19:00–20:00", bg=mix(CARD, BLUE, 0.18), fg=BLUE,
+                 font=font(12), padx=10, pady=2).pack(side="left", padx=12)
+        tk.Label(f, text="只派耐久滿的艦隊；受損的按維修等它修好，不加速、不花鑽石。",
+                 bg=CARD, fg=MUTED, font=font(13)).pack(anchor="w", pady=(4, 12))
+        steps = tk.Frame(f, bg=CARD)
+        steps.pack(anchor="w")
+        for i, s in enumerate(("點左邊清單上的目標", "按「前往」", "確認城市停在畫面正中央，再按開始"), 1):
+            row = tk.Frame(steps, bg=CARD)
+            row.pack(anchor="w", pady=2)
+            c = tk.Canvas(row, width=24, height=24, bg=CARD, highlightthickness=0)
+            c.create_oval(2, 2, 22, 22, fill=mix(CARD, ACCENT, 0.25), outline="")
+            c.create_text(12, 12, text=str(i), fill=ACCENT, font=font(11, "bold"))
+            c.pack(side="left")
+            tk.Label(row, text=s, bg=CARD, fg=TEXT, font=font(13)).pack(side="left", padx=(10, 0))
+        form = tk.Frame(f, bg=CARD)
+        form.pack(anchor="w", pady=(16, 0))
+        tk.Label(form, text="目標名稱（選填）", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=0, sticky="w")
+        tk.Label(form, text="收工時間", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=1, sticky="w", padx=(18, 0))
+        self.target = tk.StringVar()
+        self.until = tk.StringVar(value="20:00")
+        entry(form, self.target, 16).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        entry(form, self.until, 7).grid(row=1, column=1, sticky="w", padx=(18, 0), pady=(4, 0))
+        self.siege_dry = tk.BooleanVar()
+        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(14, 0))
+
+        # 通關紀錄 -----------------------------------------------------
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["records"] = f
+        grid = tk.Frame(f, bg=CARD)
+        grid.pack(fill="x")
+        self.stat_vars = {}
+        for i, name in enumerate(records.summarize([]).keys()):
+            cell = tk.Frame(grid, bg=CARD_HI, padx=16, pady=10)
+            cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 10, 0),
+                      pady=(0 if i < 3 else 10, 0))
+            grid.columnconfigure(i % 3, weight=1)
+            v = tk.StringVar(value="—")
+            tk.Label(cell, textvariable=v, bg=CARD_HI, fg=ACCENT if i == 0 else TEXT,
+                     font=font(22, "bold")).pack(anchor="w")
+            tk.Label(cell, text=name, bg=CARD_HI, fg=MUTED, font=font(12)).pack(anchor="w")
+            self.stat_vars[name] = v
+        tbl = tk.Frame(f, bg=CARD)
+        tbl.pack(fill="x", pady=(14, 0))
+        cols = ("關卡", "通過時間", "花了多久", "試了幾次")
+        self.table = ttk.Treeview(tbl, columns=cols, show="headings", height=5, style="Rec.Treeview")
+        for c, w in zip(cols, (90, 170, 120, 100)):
+            self.table.heading(c, text=c)
+            self.table.column(c, width=w, anchor="center")
+        self.table.pack(fill="x", expand=True)
+
+    def _build_controls(self):
+        bar = tk.Frame(self.page, bg=BG)
+        bar.pack(fill="x", pady=(16, 14))
+        self.btn_start = RoundButton(bar, "▶  開始刷關", self.on_start, GREEN,
+                                     width=220, height=50, size=16, bg=BG)
+        self.btn_pause = RoundButton(bar, "暫停", self.on_pause, AMBER, width=130,
+                                     height=50, style="outline", bg=BG)
+        self.btn_stop = RoundButton(bar, "結束", self.on_stop, RED, width=130,
+                                    height=50, style="outline", bg=BG)
+        self.btn_start.pack(side="left")
+        self.btn_pause.pack(side="left", padx=(12, 0))
+        self.btn_stop.pack(side="left", padx=(12, 0))
+
+    def _build_log(self):
+        outer, inner = card(self.page, padx=0, pady=0)
+        outer.pack(fill="both", expand=True)
+        head = tk.Frame(inner, bg=CARD, padx=16, pady=10)
+        head.pack(fill="x")
+        tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold")).pack(side="left")
+        link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
+        body = tk.Frame(inner, bg="#0a0e13")
+        body.pack(fill="both", expand=True)
+        self.log = tk.Text(body, height=8, wrap="word", state="disabled",
+                           font=(MONO, 12), relief="flat", bd=0,
+                           background="#0a0e13", foreground="#c9d4df",
+                           insertbackground=TEXT, padx=16, pady=12,
+                           selectbackground=mix(CARD, ACCENT, 0.35),
+                           highlightthickness=0, spacing1=2)
+        self.log.tag_configure("head", foreground=ACCENT)
+        self.log.tag_configure("warn", foreground=AMBER)
+        self.log.pack(fill="both", expand=True)
+
+    def _build_footer(self):
+        bar = tk.Frame(self.page, bg=BG)
+        bar.pack(side="bottom", fill="x", pady=(14, 0))
+        self.link_check = link(bar, "檢查環境", self.on_check)
+        self.link_update = link(bar, "更新程式", self.on_update)
+        self.link_check.pack(side="left")
+        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="left", padx=8)
+        self.link_update.pack(side="left")
+        link(bar, "紀錄資料夾", lambda: self.open_path(OUT)).pack(side="right")
+        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="right", padx=8)
+        link(bar, "通關紀錄檔", lambda: self.open_path(CLEARS)).pack(side="right")
+
+    # ---- 輸出 -----------------------------------------------------
+    def write(self, text, tag=None):
+        self.log.configure(state="normal")
+        if tag is None and text.startswith("────"):
+            tag = "head"
+        elif tag is None and any(k in text for k in ("找不到", "看不懂", "出錯", "失敗", "⚠")):
+            tag = "warn"
+        self.log.insert("end", text + "\n", tag or ())
+        extra = int(self.log.index("end-1c").split(".")[0]) - MAX_LOG_LINES
+        if extra > 0:
+            self.log.delete("1.0", f"{extra + 1}.0")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def clear_log(self):
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+
+    def set_status(self, text, color):
+        self.pill.set(text, color)
+
+    def sync_buttons(self):
+        busy = self.run.running
+        task = self.run.kind in ("stage", "siege")
+        self.btn_start.set_enabled(not busy)
+        self.btn_pause.set_enabled(busy and task)
+        self.btn_stop.set_enabled(busy)
+        self.btn_pause.set_text("繼續" if self.run.paused else "暫停",
+                                GREEN if self.run.paused else AMBER)
+        for l in (self.link_check, self.link_update):
+            l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
+
+    # ---- 分段切換 -------------------------------------------------
+    def select_mode(self, i):
+        self.mode = MODES[i]
+        for f in self.mode_frames.values():
+            f.pack_forget()
+        self.mode_frames[self.mode].pack(fill="x")
+        what = "城戰" if self.mode == "siege" else "刷關"
+        self.btn_start.set_text(f"▶  開始{what}")
+        if self.mode == "records":
+            self.refresh_records(force=True)
+
+    def current_tab(self):
+        return self.mode
+
+    # ---- 按鈕 -----------------------------------------------------
+    def on_start(self):
+        tab = "siege" if self.mode == "siege" else "stage"
+        try:
+            if tab == "stage":
+                self.run.start_stage(dry_run=self.stage_dry.get())
+            else:
+                until = self.until.get().strip()
+                if not TIME_RE.match(until):
+                    messagebox.showwarning("看不懂", "「收工時間」請寫成 20:00 這種格式。")
+                    return
+                self.run.start_siege(target=self.target.get().strip() or None,
+                                     until=until, dry_run=self.siege_dry.get())
+        except Exception as e:            # noqa: BLE001
+            messagebox.showerror("沒辦法開始", str(e))
+            return
+        self.started_at = datetime.now()
+        self.write(f"──── {self.started_at:%H:%M:%S} 開始{TASK_NAMES[tab]} ────")
+        self.set_status(f"{TASK_NAMES[tab]}中", GREEN)
+        self.sync_buttons()
+
+    def on_pause(self):
+        paused = self.run.toggle_pause()
+        name = TASK_NAMES.get(self.run.kind, "")
+        if paused:
+            self.write("⏸ 已暫停。可以自己操作遊戲，按「繼續」接著跑。", "warn")
+            self.set_status("暫停中", AMBER)
+        else:
+            self.write("▶ 繼續。", "head")
+            self.set_status(f"{name}中", GREEN)
+        self.sync_buttons()
+
+    def on_stop(self):
+        self.write("正在收工，等它把紀錄寫完…", "warn")
+        self.set_status("收工中", FAINT)
+        self.run.stop()
+        self.btn_stop.set_enabled(False)
+        self.btn_pause.set_enabled(False)
+
+    def on_check(self):
+        if self.run.running:
+            return
+        self.write("──── 檢查環境 ────")
+        self.run.start_check()
+        self.set_status("檢查中", BLUE)
+        self.sync_buttons()
+
+    def on_update(self):
+        if self.run.running:
+            return
+        if not messagebox.askokcancel(
+                "更新程式", "會從網路下載最新版，只換程式碼，"
+                "不會動到你的通關紀錄。\n更新完請關掉這個視窗再重新打開。"):
+            return
+        self.write("──── 更新程式 ────")
+        self.run.start_update()
+        self.set_status("更新中", BLUE)
+        self.sync_buttons()
+
+    def open_path(self, path):
+        if not os.path.exists(path):
+            messagebox.showinfo("還沒有", "還沒有這個檔案，跑過一次就會有。")
+            return
+        subprocess.run(["open", path], check=False)
+
+    def on_close(self):
+        if self.run.running:
+            if not messagebox.askokcancel("還在跑", "程式還在跑，要讓它收工並關閉嗎？"):
+                return
+            self.run.stop(wait=True)
+        self.root.destroy()
+
+    # ---- 定時更新 -------------------------------------------------
+    def tick(self):
+        """每 0.2 秒拿一次程式輸出；程式結束時更新狀態。"""
+        while True:
+            try:
+                line = self.run.lines.get_nowait()
+            except Exception:             # noqa: BLE001 — 佇列空了
+                break
+            if line is None:
+                self.on_finished()
+            else:
+                self.write(line)
+        self.root.after(200, self.tick)
+
+    def on_finished(self):
+        kind = self.run.kind
+        code = self.run.returncode()
+        name = TASK_NAMES.get(kind, "")
+        self.write(f"──── {name}結束（{'正常' if code == 0 else f'代碼 {code}'}） ────")
+        if kind == "update" and code == 0:
+            self.write("更新好了，請關掉這個視窗再重新打開，才會用到新版。", "warn")
+        self.set_status("待命", FAINT)
+        self.sync_buttons()
+        self.refresh_records(force=True)
+
+    def refresh_game(self):
+        found, text = find_game()
+        self.game_label.configure(text=("● " if found else "○ ") + text,
+                                  fg=GREEN if found else RED)
+        self.root.after(5000, self.refresh_game)
+
+    def refresh_records(self, force=False):
+        try:
+            mtime = os.path.getmtime(CLEARS)
+        except OSError:
+            mtime = None
+        if force or mtime != self.clears_mtime or self.started_at:
+            self.clears_mtime = mtime
+            rows = records.load(CLEARS)
+            for k, v in records.summarize(rows, since=self.started_at).items():
+                self.stat_vars[k].set(v)
+            self.table.delete(*self.table.get_children())
+            for r in rows[:200]:
+                self.table.insert("", "end", values=(
+                    r.stage, f"{r.when:%m/%d %H:%M:%S}", r.duration_text, f"{r.attempts} 次"))
+        if not force:
+            self.root.after(3000, self.refresh_records)
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

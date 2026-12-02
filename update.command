@@ -29,12 +29,20 @@ cp "$SRC"/*.command "$SRC"/*.md "$SRC"/LICENSE . 2>/dev/null
 cp "$SRC"/waterbot/*.py waterbot/ 2>/dev/null
 mkdir -p tests
 cp -R "$SRC"/tests/. tests/ 2>/dev/null
-chmod +x ./*.command 2>/dev/null
+# 圖形介面（gui 資料夾）
+if [ -d "$SRC/gui" ]; then
+    mkdir -p gui
+    cp -R "$SRC"/gui/. gui/ 2>/dev/null
+fi
+chmod +x ./*.command gui/*.command 2>/dev/null
 
 ok "更新完成"
 echo
 if [ -x waterbot/.venv/bin/python ]; then
     echo "環境還在，直接雙擊 ${BOLD}start.command${OFF} 就可以用。"
+    if [ -f gui/開啟介面.command ]; then
+        echo "想用有按鈕的介面：打開 gui 資料夾，雙擊 ${BOLD}開啟介面.command${OFF}。"
+    fi
     if [ -f 通關紀錄.txt ] || [ -f waterbot/out/通關紀錄.txt ]; then
         echo "你的通關紀錄也還在。"
     fi

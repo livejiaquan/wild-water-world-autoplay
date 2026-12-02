@@ -37,6 +37,15 @@ On a screen it does not recognise (pop-ups, events, purchase screens, story
 choices) it **does nothing and waits for you**. Return to one of the screens
 above and it carries on by itself.
 
+## Graphical interface (preview)
+
+Open the `gui` folder and double-click **開啟介面.command**. Tabs for stage
+grinding and city war share one Start / Pause / Stop bar; a third tab shows
+the progress record with per-stage time and attempts. *Update* and *Check*
+buttons do what `update.command` and `check.command` do. The interface only
+runs the same `bot.py` / `siege_bot.py` in the background (pause is the
+PAUSE file, stop is the STOP file), so behaviour and logs are identical.
+
 ## City war mode (19:00–20:00 Taiwan time)
 
 During the alliance city war, `citywar.command` keeps sending fleets to the
@@ -375,6 +384,7 @@ misclassification.
 | `waterbot/audit.py` | Classify footage and render contact sheets for visual audit |
 | `waterbot/probe_frames.py` | OCR dump for a single image |
 | `waterbot/siege.py`, `siege_bot.py` | City-war screen reading and loop |
+| `gui/` | Tkinter interface: `app.py` window, `widgets.py` custom-drawn buttons and colours, `runner.py` starts / pauses / stops the existing scripts, `records.py` reads the progress record |
 | `docs/game-knowledge.md` | **Game knowledge base** (Chinese): screens, positions, OCR misreads, game rules and outside sources, each marked as measured or second-hand |
 | `tests/` | Regression suite and real-screen fixtures |
 

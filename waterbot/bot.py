@@ -34,6 +34,9 @@ from winio import (find_windows, grab, click_bg, click_front,
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STOP_FILE = os.path.join(HERE, "STOP")
+# 圖形介面按「暫停」時放這個檔，拿掉就繼續。主程式在安全的時間點才停，
+# 不會停在點擊到一半。
+PAUSE_FILE = os.path.join(HERE, "PAUSE")
 OUT = os.path.join(HERE, "out")
 # 通關紀錄放在主目錄（使用者雙擊 start.command 的那個資料夾），
 # 不放在 waterbot/out 裡 —— 不懂程式的人不會想往資料夾深處找。
@@ -82,6 +85,7 @@ class Control:
     def __init__(self):
         self.paused = False
         self.stop_requested = False
+        self.file_paused = False   # 上次看到 PAUSE 檔的狀態
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -354,7 +358,14 @@ def main():
         return [(t, x, y + y0, c) for t, x, y, c in ocr(img[y0:])]
 
     def handle_keys():
-        """處理按鍵。回傳 False 代表使用者要結束。"""
+        """處理按鍵和介面的 PAUSE 檔。回傳 False 代表使用者要結束。"""
+        want = os.path.exists(PAUSE_FILE)
+        if want != ctl.file_paused:
+            ctl.file_paused = want
+            if want != ctl.paused:
+                ctl.toggle_pause()
+                log.say("⏸  已暫停（介面按了暫停）。" if want
+                        else "▶️  繼續（介面按了繼續）。")
         k = kb.get()
         if k is None:
             return True

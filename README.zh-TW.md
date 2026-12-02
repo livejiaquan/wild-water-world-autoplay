@@ -106,6 +106,20 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 沒有錄影也沒有上傳。給完一定要**把終端機關掉重開**才生效。
 </details>
 
+## 圖形介面（測試版）
+
+不想看終端機的話：打開 `gui` 資料夾，雙擊 **開啟介面.command**。
+
+- 「刷關」「城戰」兩個分頁，按 **▶ 開始**／**⏸ 暫停**／**■ 結束**。
+  暫停時可以自己操作遊戲，按「繼續」接著跑。
+- 「通關紀錄」分頁：最高關卡、今天過了幾關、平均每關花多久、這次執行過了幾關，
+  下面是每一關的通過時間、耗時、試了幾次。
+- 下方「更新程式」＝按一下就更新到最新版（跟 update.command 一樣），更新完重開介面。
+- 「檢查環境」＝跟 check.command 一樣。
+
+介面只是外殼，背後跑的就是 start.command、citywar.command 用的同一支程式，
+所以兩種用法的行為、紀錄完全一樣，可以混著用。介面打開時，旁邊的終端機視窗不要關。
+
 ## 城戰自動派兵（19:00–20:00）
 
 聯盟城戰期間，自動把**耐久滿**的艦隊一直派到畫面正中央那座城，受損的先按維修等它修好。
@@ -372,6 +386,7 @@ python3 waterbot/bot.py --max-clicks-per-min 20   # 一分鐘幾下算卡住
 | `waterbot/audit.py` | 判讀影片並產生核對拼圖，供人目視稽核 |
 | `waterbot/probe_frames.py` | 印出單張圖的 OCR 結果 |
 | `waterbot/siege.py`、`siege_bot.py` | 城戰畫面判讀、城戰主迴圈 |
+| `gui/` | 圖形介面（Tkinter）：`app.py` 畫面、`widgets.py` 自製按鈕與配色、`runner.py` 在背景開／停／暫停原本的程式、`records.py` 讀通關紀錄 |
 | `docs/game-knowledge.md` | **遊戲知識庫**：畫面、座標、OCR 誤認、遊戲規則、外部資料，每條標明是實測還是外部 |
 | `tests/` | 回歸測試與真實畫面測試圖 |
 
