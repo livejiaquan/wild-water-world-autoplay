@@ -3,6 +3,7 @@
 macOS 上 Tkinter 原生按鈕不能改顏色、不能圓角，所以按鈕、分段切換、勾選框
 都用 Canvas / Label 自己畫。顏色和字型集中在這裡，改風格只要改這個檔。
 """
+import os
 import tkinter as tk
 
 # ---- 配色（深色、海洋感）------------------------------------------
@@ -23,8 +24,22 @@ FONT = "PingFang TC"
 MONO = "Menlo"
 
 
+# ---- 整體大小 -------------------------------------------------------
+# 1.0 是原本的大小。預設縮成 0.8，比較不佔螢幕；
+# 想調整就在啟動前設環境變數，例如 WATERBOT_UI_SCALE=0.9。
+try:
+    SCALE = min(1.5, max(0.6, float(os.environ.get("WATERBOT_UI_SCALE", "0.8"))))
+except ValueError:
+    SCALE = 0.8
+
+
+def px(n):
+    """把設計時的像素數照 SCALE 縮放。非零的值至少留 1。"""
+    return 0 if n == 0 else max(1, round(n * SCALE))
+
+
 def font(size, weight="normal"):
-    return (FONT, size, weight)
+    return (FONT, max(9, round(size * SCALE)), weight)
 
 
 def mix(color, other, t):
@@ -46,6 +61,7 @@ class RoundButton(tk.Canvas):
 
     def __init__(self, master, text, command, color, *, width=150, height=46,
                  radius=14, size=15, style="solid", bg=CARD):
+        width, height, radius = px(width), px(height), px(radius)
         super().__init__(master, width=width, height=height, bg=bg,
                          highlightthickness=0, bd=0)
         self.text, self.command, self.color = text, command, color
@@ -98,6 +114,7 @@ class Segmented(tk.Canvas):
     """分段切換（像 iOS 的 Segmented Control），取代原生分頁。"""
 
     def __init__(self, master, items, command, *, width=360, height=40, bg=BG):
+        width, height = px(width), px(height)
         super().__init__(master, width=width, height=height, bg=bg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self.items, self.command = items, command
@@ -117,10 +134,12 @@ class Segmented(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        rounded_rect(self, 1, 1, self.w - 1, self.h - 1, 12, fill=CARD, outline=BORDER)
+        rounded_rect(self, 1, 1, self.w - 1, self.h - 1, px(12), fill=CARD, outline=BORDER)
         seg = self.w / len(self.items)
-        x0 = self.index * seg + 4
-        rounded_rect(self, x0, 4, x0 + seg - 8, self.h - 4, 9, fill=CARD_HI, outline=ACCENT)
+        g = px(4)
+        x0 = self.index * seg + g
+        rounded_rect(self, x0, g, x0 + seg - 2 * g, self.h - g, px(9),
+                     fill=CARD_HI, outline=ACCENT)
         for i, name in enumerate(self.items):
             self.create_text(seg * i + seg / 2, self.h / 2, text=name,
                              fill=TEXT if i == self.index else MUTED,
@@ -133,10 +152,10 @@ class Toggle(tk.Frame):
     def __init__(self, master, text, variable, bg=CARD):
         super().__init__(master, bg=bg, cursor="hand2")
         self.var = variable
-        self.box = tk.Canvas(self, width=20, height=20, bg=bg, highlightthickness=0)
+        self.box = tk.Canvas(self, width=px(20), height=px(20), bg=bg, highlightthickness=0)
         self.box.pack(side="left")
         self.label = tk.Label(self, text=text, bg=bg, fg=MUTED, font=font(13))
-        self.label.pack(side="left", padx=(8, 0))
+        self.label.pack(side="left", padx=(px(8), 0))
         for w in (self, self.box, self.label):
             w.bind("<ButtonRelease-1>", lambda e: self.var.set(not self.var.get()))
         self.var.trace_add("write", lambda *_: self._draw())
@@ -145,17 +164,19 @@ class Toggle(tk.Frame):
     def _draw(self):
         self.box.delete("all")
         on = bool(self.var.get())
-        rounded_rect(self.box, 2, 2, 18, 18, 5, fill=ACCENT if on else CARD_HI,
+        rounded_rect(self.box, px(2), px(2), px(18), px(18), px(5),
+                     fill=ACCENT if on else CARD_HI,
                      outline=ACCENT if on else BORDER, width=1.5)
         if on:
-            self.box.create_line(6, 10, 9, 13, 14, 7, fill="#0b1015", width=2.2,
+            self.box.create_line(*(px(v) for v in (6, 10, 9, 13, 14, 7)),
+                                 fill="#0b1015", width=2.2,
                                  capstyle="round", joinstyle="round")
 
 
 def card(master, padx=20, pady=18):
     """一張卡片：深一點的底、細邊框。回傳裡面放東西的 Frame。"""
     outer = tk.Frame(master, bg=BORDER, padx=1, pady=1)
-    inner = tk.Frame(outer, bg=CARD, padx=padx, pady=pady)
+    inner = tk.Frame(outer, bg=CARD, padx=px(padx), pady=px(pady))
     inner.pack(fill="both", expand=True)
     return outer, inner
 
@@ -165,7 +186,7 @@ def entry(master, var, width=14):
     return tk.Entry(master, textvariable=var, width=width, font=font(14),
                     bg=CARD_HI, fg=TEXT, insertbackground=TEXT, relief="flat",
                     highlightthickness=1, highlightbackground=BORDER,
-                    highlightcolor=ACCENT, bd=6)
+                    highlightcolor=ACCENT, bd=px(6))
 
 
 def link(master, text, command, bg=BG):

@@ -14,5 +14,8 @@ if ! ./waterbot/.venv/bin/python -c "import tkinter" 2>/dev/null; then
     echo; echo "按 Enter 關閉視窗。"; read -r; exit 1
 fi
 
+# 介面大小：1.0 是原本的大小，0.8 是預設（小一點）。想再小改 0.7，想大一點改 0.9。
+export WATERBOT_UI_SCALE="${WATERBOT_UI_SCALE:-0.8}"
+
 # 介面開起來後這個終端機視窗就不用看了，可以縮到最小，但不要關。
 ./waterbot/.venv/bin/python gui/app.py
