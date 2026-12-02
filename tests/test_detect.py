@@ -97,6 +97,32 @@ def main_btn_region():
     return fails
 
 
+def popup():
+    """活動彈窗（12/2 實機截圖「感恩盛宴」）：點旁邊空白處，不能點「前往活動」。"""
+    fails = []
+    print("\n── 活動彈窗：點旁邊空白處關掉 ──")
+    img = cv2.imread(os.path.join(FIX, "popup_event_thanksgiving.jpg"))
+    h, w = img.shape[:2]
+    items = ocr(img)
+    s = classify(items, w, h, img)
+    go = next(i for i in items if "前往活動" in i[0])
+    x, y = s.click if s.click else (0, 0)
+    checks = [
+        ("認成活動彈窗（不是主畫面，雖然讀得到「闖關」）", s.state, "POPUP"),
+        # 「前往活動」按鈕寬約 0.22w，中心 0.50 → 左緣約 0.39
+        ("點的位置離「前往活動」夠遠", abs(x - go[1]) > 0.2 * w, True),
+        ("點在卡片下緣（0.80）以下", y / h > 0.82, True),
+        ("沒點到左邊黑邊（遊戲從 0.097 開始）", x / w > 0.12, True),
+        ("沒點到最下面的導覽列（0.91 以下）", y / h < 0.91, True),
+    ]
+    for name, got, want in checks:
+        ok = got == want
+        print(f"[{'ok  ' if ok else 'FAIL'}] {name}: {got!r}")
+        if not ok:
+            fails.append(name)
+    return fails
+
+
 def band_agrees():
     """主迴圈在等結果時只掃畫面下方那一條來搶速度。
 
@@ -171,6 +197,7 @@ def run():
 
     fails += main_btn_region()
     fails += band_agrees()
+    fails += popup()
 
     print()
     if fails:

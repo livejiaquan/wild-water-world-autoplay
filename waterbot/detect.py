@@ -34,6 +34,16 @@ SKIP_BTN      = ("跳過", "跳过")
 START_BTN     = ("開戰", "开战", "開戦")
 MAIN_BTN      = ("闖關", "闯关")
 
+# 活動彈窗（實測 12/2「感恩盛宴」）：一張大卡片蓋在主畫面上，後面一層半透明遮罩，
+# 下方有「前往活動」和「今日不再彈出」。點遮罩的空白處就會關掉。
+# 只認這幾句字；沒看過的彈窗照舊不點（落到 UNKNOWN），之後照 log 再補。
+POPUP_MARKERS = ("今日不再彈出", "今日不再弹出", "前往活動", "前往活动")
+POPUP_GO      = ("前往活動", "前往活动")       # 絕對不能點：會跳去活動頁
+# 點下去會關的空白處，放在「前往活動」同一高度、遊戲畫面的左邊 12% 處：
+# 卡片下緣在 0.80、按鈕在 0.88，按鈕橫跨中間 0.36–0.64（以遊戲畫面寬度算），
+# 所以這一點只會落在遮罩上，不會碰到卡片或按鈕。
+POPUP_BLANK_X = 0.12
+
 # 主畫面左下角那排導覽列的「闖關」。這顆按鈕跟別的不一樣：主畫面上
 # 還有「商城」和「首充」，點錯就是儲值頁。所以除了文字要對，還要求
 # 它真的出現在左下角 —— 實測主畫面上「闖關」在 (0.09, 0.99)，
@@ -99,7 +109,31 @@ def _contains(items, *keys):
     return None
 
 
-def classify(ocr_items, w, h) -> Screen:
+def content_bounds(img):
+    """遊戲畫面左右的範圍（扣掉黑邊）。視窗比遊戲寬時兩邊是純黑，
+    點在黑邊上遊戲收不到。沒有圖就當整個視窗都是遊戲。"""
+    if img is None:
+        return None
+    import numpy as np
+    gray = img.mean(axis=2) if img.ndim == 3 else img
+    cols = np.where((gray > 20).mean(axis=0) > 0.05)[0]
+    if len(cols) < img.shape[1] * 0.3:
+        return None
+    return int(cols[0]), int(cols[-1])
+
+
+def _popup(ocr_items, w, h, img):
+    """認出活動彈窗就回傳要點的空白處，不是就回 None。"""
+    marker = _find(ocr_items, POPUP_MARKERS, slack=2)
+    if not marker:
+        return None
+    go = _find(ocr_items, POPUP_GO, slack=1)
+    x0, x1 = content_bounds(img) or (0, w - 1)
+    y = (go or marker)[2]
+    return (int(x0 + POPUP_BLANK_X * (x1 - x0)), int(y))
+
+
+def classify(ocr_items, w, h, img=None) -> Screen:
     stage = None
     st = _contains(ocr_items, "關", "关")
     if st:
@@ -110,6 +144,12 @@ def classify(ocr_items, w, h) -> Screen:
     # 以「按鈕」為主要依據，不是標題橫幅。
     # 實測原因：橫幅是裝飾字體，OCR 常整個讀爛（「挑戰勝利」→「挑郫膀朻」），
     # 但同一張畫面上的按鈕是一般字體，信心值 1.00。按鈕才是可靠訊號。
+
+    # 0. 活動彈窗 → 點旁邊空白處關掉。要排在最前面：彈窗後面的主畫面
+    #    還讀得到「闖關」，舊版會把它當主畫面去點那顆（實際上點在遮罩上）。
+    at = _popup(ocr_items, w, h, img)
+    if at:
+        return Screen("POPUP", at, stage, "活動彈窗")
 
     # 1. 失敗 → 再戰一次（這顆按鈕獨自置中，旁邊沒有別的按鈕）
     hit = _find(ocr_items, RETRY_BTN)

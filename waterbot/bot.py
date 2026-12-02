@@ -25,7 +25,7 @@ import signal
 import sys
 import time
 
-from detect import classify
+from detect import Screen, classify
 from keys import Keys
 from ocr import ocr
 from runlog import RunLog, human_time
@@ -50,6 +50,7 @@ ACTIONS = {
     "SKIPPABLE":    ("跳過",     1.2),
     "STAGE_SELECT": ("開戰",     3.0),
     "MAIN_MENU":    ("闖關",     3.0),
+    "POPUP":        ("旁邊空白處（關彈窗）", 2.0),   # 只有 --auto 才點
 }
 
 # 節奏是依畫面調整的，因為每種等待的性質不一樣：
@@ -64,6 +65,7 @@ HUMAN_STATE = {
     "VICTORY": "過關了",
     "STAGE_SELECT": "關卡畫面",
     "MAIN_MENU": "主畫面",
+    "POPUP": "活動彈窗",
     "LOADING": "載入中",
     "NEEDS_HUMAN": "看不清按鈕，等一下",
     "UNKNOWN": "沒看過的畫面，沒動作",
@@ -275,6 +277,8 @@ def build_parser():
                     help="遊戲視窗名稱關鍵字，可用逗號分隔多個")
     ap.add_argument("--interval", type=float, default=0.5, help="每幾秒看一次")
     ap.add_argument("--dry-run", action="store_true", help="只印不點")
+    ap.add_argument("--auto", action="store_true",
+                    help="遊戲沒開就自己打開，看到活動彈窗就點旁邊空白處關掉")
     ap.add_argument("--list", action="store_true", help="列出所有視窗後結束")
     ap.add_argument("--check", action="store_true", help="檢查環境與權限後結束")
     ap.add_argument("--look", action="store_true",
@@ -316,6 +320,9 @@ def main():
 
 
     win = pick_window(args.app)
+    if not win and args.auto:            # 乾跑也開：只是打開 App，不點東西
+        import launch
+        win = launch.launch(pick_window, args.app, log)
     if not win:
         log.say("找不到遊戲視窗。請確認遊戲開著、而且沒有縮到最小。")
         log.say("想知道它看到哪些視窗，跑：bot.py --look")
@@ -463,7 +470,10 @@ def main():
             # 兩者都省掉約 50ms 的 OCR。
             items = read(img, band_only=bool(pending) or waking_for_skip)
             waking_for_skip = False
-            s = classify(items, w, h)
+            s = classify(items, w, h, img)
+            if s.state == "POPUP" and not args.auto:
+                # 沒開自動模式就不碰彈窗（跟以前一樣交給人）
+                s = Screen("UNKNOWN", None, s.stage, "活動彈窗（沒開自動模式，不點）")
             stats[s.state] = stats.get(s.state, 0) + 1
 
             # ---- 通關事件：以「點了下一關」為準 ----

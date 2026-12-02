@@ -77,8 +77,10 @@ class Runner:
         proc.wait()
         self.lines.put(None)      # None = 程式結束了
 
-    def start_stage(self, stop_after=None, dry_run=False):
+    def start_stage(self, stop_after=None, dry_run=False, auto=False):
         cmd = [self.python, "-u", "bot.py"]
+        if auto:
+            cmd.append("--auto")
         if stop_after:
             cmd += ["--stop-after-stage", str(int(stop_after))]
         if dry_run:

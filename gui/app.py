@@ -179,8 +179,13 @@ class App:
                 tk.Label(flow, text="→", bg=CARD, fg=FAINT, font=font(14)).pack(side="left", padx=8)
             tk.Label(flow, text=step, bg=CARD_HI, fg=TEXT, font=font(13),
                      padx=12, pady=5).pack(side="left")
+        # 全自動：遊戲沒開就幫忙開、活動彈窗點旁邊關掉。記住上次的選擇
+        self.stage_auto = tk.BooleanVar(value=load_settings().get("stage_auto", True))
+        self.stage_auto.trace_add("write", lambda *_: save_settings(
+            dict(load_settings(), stage_auto=bool(self.stage_auto.get()))))
+        Toggle(f, "全自動：幫我打開遊戲、關掉活動彈窗", self.stage_auto).pack(anchor="w", pady=(18, 0))
         self.stage_dry = tk.BooleanVar()
-        Toggle(f, "乾跑：只說要點哪裡，不真的點（測試用）", self.stage_dry).pack(anchor="w", pady=(18, 0))
+        Toggle(f, "乾跑：只說要點哪裡，不真的點（測試用）", self.stage_dry).pack(anchor="w", pady=(6, 0))
 
         # 城戰 ---------------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -362,7 +367,8 @@ class App:
         tab = "siege" if self.mode == "siege" else "stage"
         try:
             if tab == "stage":
-                self.run.start_stage(dry_run=self.stage_dry.get())
+                self.run.start_stage(dry_run=self.stage_dry.get(),
+                                     auto=self.stage_auto.get())
             else:
                 until = self.until.get().strip()
                 if not TIME_RE.match(until):
@@ -457,8 +463,10 @@ class App:
 
     def refresh_game(self):
         found, text = find_game()
-        self.game_label.configure(text=("● " if found else "○ ") + text,
-                                  fg=GREEN if found else RED)
+        color = GREEN if found else RED
+        if not found and self.mode == "stage" and self.stage_auto.get():
+            text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER
+        self.game_label.configure(text=("● " if found else "○ ") + text, fg=color)
         self.root.after(5000, self.refresh_game)
 
     def refresh_records(self, force=False):
