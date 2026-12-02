@@ -167,7 +167,19 @@ check("「加速」要停", siege.plan(siege.SiegeScreen("unknown"), "防守堡�
 print("\n── 協定裡的提示（汽油不足、帳號被擠掉、操作太頻繁）──")
 u = siege.SiegeScreen("fleets")
 check("汽油不足要停", siege.plan(u, None, [("汽油不足", 1, 1, 1.0)]).kind, "stop")
-check("耐久不足要停", siege.plan(u, None, [("艦隊耐久不足", 1, 1, 1.0)]).kind, "stop")
+check("艦隊視窗出現耐久不足 → 不停（交給維修流程）",
+      siege.plan(u, None, [("耐久不足", 1, 1, 1.0)]).kind == "stop", False)
+check("別的畫面出現耐久不足 → 等一下，不收工",
+      siege.plan(siege.SiegeScreen("map", size=(600, 1000)), None,
+                 [("艦隊耐久不足", 1, 1, 1.0)]).kind, "wait")
+f = siege.Fleet(1, 0, "idle", low=True)
+check("寫著耐久不足的艦隊不派", f.ready, False)
+check("寫著耐久不足、已勾選 → 算確定沒準備好", f.surely_not_ready, True)
+fl = siege.SiegeScreen("fleets", fleets=[
+    siege.Fleet(1, 0, "unknown", repair_at=(50, 60), low=True),
+    siege.Fleet(2, 0, "idle", tap_at=(10, 20))], send_at=(5, 5))
+a = siege.plan(fl, None, [("耐久不足", 1, 1, 1.0)])
+check("耐久不足的那支有維修鈕 → 按維修", (a.kind, a.at), ("tap", (50, 60)))
 check("其他設備登入要停",
       siege.plan(u, None, [("您的帳號在其他設備登入", 1, 1, 1.0)]).kind, "stop")
 a = siege.plan(u, None, [("操作過於頻繁", 1, 1, 1.0)])

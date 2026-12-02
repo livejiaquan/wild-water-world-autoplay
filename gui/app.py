@@ -142,6 +142,7 @@ class App:
     def _build_mode_card(self):
         outer, self.mode_card = card(self.left, padx=20, pady=16)
         outer.pack(side="top", fill="x")
+        self.mode_outer = outer
         self.mode_frames = {}
 
         # 刷關 ---------------------------------------------------------
@@ -221,6 +222,7 @@ class App:
     def _build_controls(self):
         bar = tk.Frame(self.left, bg=BG)
         bar.pack(side="bottom", fill="x", pady=(14, 0))
+        self.ctrl_bar = bar
         self.btn_start = RoundButton(bar, "▶  開始刷關", self.on_start, GREEN,
                                      width=196, height=48, size=16, bg=BG)
         self.btn_pause = RoundButton(bar, "暫停", self.on_pause, AMBER, width=110,
@@ -249,7 +251,17 @@ class App:
                            highlightthickness=0, spacing1=2)
         self.log.tag_configure("head", foreground=ACCENT)
         self.log.tag_configure("warn", foreground=AMBER)
-        self.log.pack(fill="both", expand=True)
+        # 捲軸：觸控板滑不動時也能拖。用深色樣式，免得在深色底上很突兀
+        st = ttk.Style()
+        st.configure("Log.Vertical.TScrollbar", background=CARD_HI, troughcolor="#0a0e13",
+                     bordercolor="#0a0e13", lightcolor=CARD_HI, darkcolor=CARD_HI,
+                     arrowcolor=MUTED, gripcount=0)
+        st.map("Log.Vertical.TScrollbar", background=[("active", BORDER)])
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.log.yview,
+                           style="Log.Vertical.TScrollbar")
+        self.log.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
 
     def _build_footer(self):
         bar = tk.Frame(self.page, bg=BG)
@@ -295,6 +307,14 @@ class App:
                                 GREEN if self.run.paused else AMBER)
         for l in (self.link_check, self.link_update):
             l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
+        # 刷關／城戰跑起來後收起說明卡片，把空間讓給執行紀錄
+        # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
+        hide = busy and task and self.mode != "records"
+        shown = bool(self.mode_outer.winfo_manager())
+        if hide and shown:
+            self.mode_outer.pack_forget()
+        elif not hide and not shown:
+            self.mode_outer.pack(side="top", fill="x", before=self.ctrl_bar)
 
     # ---- 分段切換 -------------------------------------------------
     def select_mode(self, i):
@@ -304,6 +324,7 @@ class App:
         self.mode_frames[self.mode].pack(fill="x")
         what = "城戰" if self.mode == "siege" else "刷關"
         self.btn_start.set_text(f"▶  開始{what}")
+        self.sync_buttons()
         if self.mode == "records":
             self.refresh_records(force=True)
 

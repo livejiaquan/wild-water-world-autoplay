@@ -77,6 +77,7 @@ class Fleet:
     tap_at: tuple = (0, 0)        # 要勾選這支艦隊時點哪裡（艦船圖）
     raw: list = field(default_factory=list)  # 放大後 OCR 讀到的字，除錯用
     repair_by: str | None = None  # 維修鈕是怎麼找到的：「字」或「顏色(面積)」
+    low: bool = False             # 這列寫著「耐久不足」
 
     @property
     def busy(self):
@@ -91,7 +92,7 @@ class Fleet:
     @property
     def surely_not_ready(self):
         """**確定**不能出征。讀不到狀態（unknown）不算 —— 不知道就不要動它。"""
-        return self.busy or self.needs_repair
+        return self.busy or self.needs_repair or self.low
 
     @property
     def ready(self):
@@ -102,13 +103,15 @@ class Fleet:
         維修鈕現在有「讀字」和「看顏色」兩種找法，比耐久條可靠；
         而且受損的艦隊一定會出現維修鈕（使用者確認的規則）。
         """
-        return self.status == "idle" and self.repair_at is None
+        return self.status == "idle" and self.repair_at is None and not self.low
 
     def describe(self):
         """給人看的一句話。不放會跳動的數字（倒數、耐久小數），
         這樣同一個狀態不會每秒印一次。"""
         if self.needs_repair:
             return "要維修"
+        if self.low:
+            return "耐久不足（沒找到維修鈕）"
         if self.status == "garrison":
             return "駐防中"
         if self.status == "battle":
@@ -124,7 +127,8 @@ class Fleet:
         bar = f"{self.bar:.2f}" if self.bar is not None else "None"
         return (f"第{self.index}支 status={self.status} timer={self.timer} "
                 f"耐久={bar}(滿={BAR_FULL}) 維修鈕={self.repair_by or '無'} "
-                f"已勾={self.selected} ready={self.ready} OCR={self.raw[:6]}")
+                f"已勾={self.selected} 耐久不足={self.low} ready={self.ready} "
+                f"OCR={self.raw[:6]}")
 
     @property
     def disagree(self):
@@ -201,8 +205,12 @@ def _read_row(img, ax, ay, index, ocr_fn):
     # 狀態**確定是空閒**時，右邊那顆藍色按鈕就只可能是維修鈕，改用顏色找。
     # 狀態讀不到時不用這招：倒數中的列也有一顆藍色 >> 鈕，不知道它做什麼，
     # 可能是要花鑽石的加速，絕對不能誤按。
+    # 列上寫著「耐久不足」= 受損（使用者 12/2 城戰：程式看到這四個字就整個收工，
+    # 一次都沒修）。這種列一定不派；它的藍色鈕也只會是維修鈕，所以狀態讀不到
+    # 也可以用顏色找。
+    low = any(LOW_DURABILITY in re.sub(r"\s+", "", t) for t in raw)
     repair_by = "字" if repair_at else None
-    if repair_at is None and status == "idle":
+    if repair_at is None and (status == "idle" or (low and status == "unknown")):
         area, centre = _blue_button(img, ay, status_x)
         if area >= REPAIR_BLUE_MIN:
             repair_at, repair_by = centre, f"顏色({area:.2f})"
@@ -212,7 +220,7 @@ def _read_row(img, ax, ay, index, ocr_fn):
         repair_at=repair_at, bar=_bar_fill(img, ax, ay, d),
         selected=_checked(img, ax, ay, d),
         tap_at=(int(ax - 0.445 * d), int(ay + 0.178 * d)),   # 艦船圖
-        raw=raw, repair_by=repair_by)
+        raw=raw, repair_by=repair_by, low=low)
 
 
 def _blue_button(img, ay, status_x=None):
@@ -495,6 +503,10 @@ COST_WORDS = ("加速", "花費", "花费", "消耗", "購買", "购买", "立�
 #   不足：汽油不夠維修、耐久不足（協定提示碼 51）、資源不足時常接著跳「用鑽石補」
 #   其他設備登入／重啟遊戲：帳號被擠掉。island-bot 的維護筆記特別寫了不要去點
 HALT_WORDS = ("不足", "其他設備", "其他设备", "其他裝置", "重啟遊戲", "重启游戏")
+# 「耐久不足」不停：使用者 12/2 城戰，程式一看到就收工，一支都沒修。
+# 艦隊受損本來就是要維修，交給艦隊視窗的維修流程；其他畫面上（例如按進攻後
+# 跳的提示）先等一下，等艦隊視窗出來再修。
+LOW_DURABILITY = "耐久不足"
 # 「操作過於頻繁」（協定提示碼 70）：先停手一陣子再看
 SLOW_WORDS = ("頻繁", "频繁")
 
@@ -539,6 +551,11 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     會顯示不完）。target 可以是 None，代表正中央是哪座城就派去哪座。
     """
     for text, *_ in items:
+        if LOW_DURABILITY in re.sub(r"\s+", "", text):
+            if screen.kind == "fleets":
+                continue            # 艦隊視窗：下面的維修流程會處理
+            return Action("wait", seconds=3,
+                          why="畫面出現「耐久不足」：艦隊受損，等艦隊視窗出來再修")
         if any(w in text for w in HALT_WORDS):
             return Action("stop", why=f"畫面出現「{text.strip()}」，停下來請人看")
         if any(w in text for w in SLOW_WORDS):
