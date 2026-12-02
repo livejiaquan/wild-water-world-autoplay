@@ -69,7 +69,36 @@ def user_idle():
         Quartz.CGEventSourceSecondsSinceLastEventType(src, t)
         for t in (Quartz.kCGEventKeyDown, Quartz.kCGEventMouseMoved,
                   Quartz.kCGEventLeftMouseDown, Quartz.kCGEventRightMouseDown,
-                  Quartz.kCGEventScrollWheel))
+                  Quartz.kCGEventLeftMouseDragged, Quartz.kCGEventScrollWheel))
+
+
+# 點之前，使用者的滑鼠要靜止這麼久；最多等這麼久就照點（不能為了禮讓卡住流程）
+HAND_STILL = 0.35
+HAND_WAIT_MAX = 2.0
+
+
+def _mouse_busy():
+    """使用者正在動滑鼠、或按著左鍵（拖曳、選取中）。"""
+    try:
+        src = Quartz.kCGEventSourceStateHIDSystemState
+        held = Quartz.CGEventSourceButtonState(src, Quartz.kCGMouseButtonLeft)
+        moving = min(
+            Quartz.CGEventSourceSecondsSinceLastEventType(src, t)
+            for t in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDragged,
+                      Quartz.kCGEventLeftMouseDown)) < HAND_STILL
+        return bool(held or moving)
+    except Exception:                    # noqa: BLE001 — 讀不到就當沒在用
+        return False
+
+
+def wait_hand_still():
+    """使用者正在用滑鼠就稍等一下再點。
+
+    點擊會把游標瞬移到遊戲上點一下再移回來。使用者剛好在移動或拖曳時，
+    游標會被「拉走」、拖曳會被打斷 —— 看起來就像滑鼠壞掉。"""
+    end = time.time() + HAND_WAIT_MAX
+    while _mouse_busy() and time.time() < end:
+        time.sleep(0.05)
 
 
 def cursor_pos():
@@ -161,6 +190,7 @@ def click_bg(win, px, py, scale=1.0, restore_cursor=True):
         鍵盤焦點留在使用者正在用的 App。唯一代價是游標會瞬移過去，
         所以點完立刻把游標移回原位，整個過程約 150ms。
     """
+    wait_hand_still()
     before = cursor_pos() if restore_cursor else None
     gx = win["x"] + px / scale
     gy = win["y"] + py / scale
@@ -173,4 +203,10 @@ def click_bg(win, px, py, scale=1.0, restore_cursor=True):
         time.sleep(0.03)
     if before is not None:
         Quartz.CGWarpMouseCursorPosition(before)
+        # 瞬移游標之後 macOS 預設會把真的滑鼠移動擋掉約 0.25 秒，
+        # 每點一下滑鼠就「卡」一下。重新綁定游標與滑鼠可以立刻解除。
+        try:
+            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        except Exception:                # noqa: BLE001
+            pass
     return int(gx), int(gy)

@@ -113,7 +113,7 @@ class FakeGame:
 REAL_PLAN = siege.plan
 
 
-def run(game, seconds=3.0, target=None):
+def run(game, seconds=3.0, target=None, window_misses=0):
     """用假遊戲跑真正的 main()。回傳 (是否收工, 印出來的訊息)。"""
     tmp = tempfile.mkdtemp()
     said = []
@@ -122,11 +122,18 @@ def run(game, seconds=3.0, target=None):
         siege_bot.STOP_FILE = os.path.join(tmp, "STOP")
         siege_bot.SETTLE = 0.02
         siege_bot.CENTRE_MISS_PAUSE = 0.02
+        siege_bot.GO_LOOP_PAUSE = 0.5
         siege_bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None,
                                                  SIGINT=2)
-        siege_bot.pick_window = lambda app: {"pid": 1, "wid": 1, "owner": "水世界",
-                                             "title": "", "x": 0, "y": 0,
-                                             "w": W, "h": H}
+        calls = [0]
+
+        def pick(app):        # 開始時抓得到，之後 window_misses 次假裝抓不到
+            calls[0] += 1
+            if 1 < calls[0] <= 1 + window_misses:
+                return None
+            return {"pid": 1, "wid": 1, "owner": "水世界", "title": "",
+                    "x": 0, "y": 0, "w": W, "h": H}
+        siege_bot.pick_window = pick
         siege_bot.grab = lambda win: np.zeros((H, W, 3), np.uint8)
         siege_bot.img_scale = lambda win, img: 1.0
         siege_bot.ocr = lambda img, *a, **k: []
@@ -243,9 +250,17 @@ game = FakeGame(go_ever_opens=False)
 finished, said = run(game, seconds=5.0)
 gos = sum(1 for _, at in game.log if at == GO_AT)
 print(f"點了 {len(game.log)} 下，其中前往 {gos} 次")
-check("不會無限繞圈，自己停下來", finished, True)
-check("前往最多按幾次就放棄", gos <= siege_bot.GO_WITHOUT_DIALOG + 1, True)
+check("看到 STOP 就收工", finished, True)
+check("不會自己收工，停手之後還會再試", gos > siege_bot.GO_WITHOUT_DIALOG + 1, True)
+check("不會一直狂按（每輪最多按幾次就停手）",
+      gos <= 2 * (siege_bot.GO_WITHOUT_DIALOG + 1) * 2, True)
 check("有跳通知請人看", any(s[0] == "通知" for s in said), True)
+
+print("\n── 遊戲視窗一瞬間抓不到：不收工，回來後繼續派 ──")
+game = FakeGame(centred=True)
+finished, _ = run(game, seconds=8.0, window_misses=3)
+check("視窗回來後有點正中央", any(at == CENTER_AT for _, at in game.log), True)
+common(game)
 
 print()
 if fails:

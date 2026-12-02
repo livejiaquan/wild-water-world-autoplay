@@ -248,8 +248,10 @@ stays with whatever you are using.
 ### Impact while running
 
 Keyboard focus is never taken. The only interruption is the cursor jumping to
-the button and back — about **150 ms, once per button press**. CPU use is
-roughly 20% of one core.
+the button and back — about **150 ms, once per button press**. If you are
+moving or dragging the mouse, the click waits (up to 2 s) until your hand is
+still, and the brief input freeze macOS adds after a cursor warp is cleared.
+CPU use is roughly 20% of one core.
 
 ## Safety behaviour
 

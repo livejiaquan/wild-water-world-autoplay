@@ -39,7 +39,9 @@ SETTLE = 0.6            # 點完等畫面動畫跑完再看（彈窗、視窗切
 SAME_BEFORE_FRONT = 3   # 同一個動作重複幾次畫面都沒變，改用前景點擊
 SAME_BEFORE_WARN = 8    # 重複幾次就跳通知
 MAX_TAPS_PER_MIN = 40
-GO_WITHOUT_DIALOG = 4   # 連按幾次「前往」都沒出現艦隊視窗，就判定流程卡住
+GO_WITHOUT_DIALOG = 4   # 連按幾次「前往／進攻」都沒出現艦隊視窗，就判定流程卡住
+GO_LOOP_PAUSE = 20      # 卡住時先停手幾秒、通知人，再繼續試（不整個結束）
+WINDOW_GRACE = 30       # 遊戲視窗抓不到／截圖失敗持續幾秒才收工（切桌面、一瞬間被擋不算）
 WRONG_CITY_CONFIRM = 2  # 連續幾次讀到同一個「錯的城市」才算數（實測 F 會被讀成 P）
 UNCLEAR_TITLE_MAX = 6   # 標題連續幾次讀不清楚，就當成正中央那座城、直接按前往
 CENTRE_MISS_WARN = 4    # 點正中央幾次都沒叫出彈窗，就通知使用者把鏡頭移回城市
@@ -47,6 +49,13 @@ CENTRE_MISS_PAUSE = 5   # 之後每次點正中央之間等幾秒（不要一直
 UNKNOWN_WARN = 30       # 連續幾秒看不懂畫面就通知（不亂點，等人處理）
 
 running = True
+
+
+def nap(seconds):
+    """睡一段時間，但看到 STOP 檔或 Ctrl-C 就提早醒來。"""
+    end = time.time() + seconds
+    while running and time.time() < end and not os.path.exists(STOP_FILE):
+        time.sleep(0.2)
 
 
 def on_sigint(*_):
@@ -121,6 +130,7 @@ def main():
     fleet_sig = None         # 上次寫進 log 的艦隊狀態
     waiting_since = None     # 從什麼時候開始一直沒有可派的艦隊
     last_wait_shot = 0.0
+    window_lost = None       # 從什麼時候開始抓不到遊戲視窗
     reason = "正常結束"
 
     while running:
@@ -147,11 +157,28 @@ def main():
             time.sleep(0.1)
             continue
 
+        # 視窗一瞬間抓不到（切到別的桌面、全螢幕切換、截圖權限閃一下）
+        # 不要馬上收工，等一段時間還是抓不到才結束
         win = pick_window(args.app)
-        if win is None:
-            reason = "遊戲視窗不見了"
-            break
-        img = grab(win)
+        img = None
+        if win is not None:
+            try:
+                img = grab(win)
+            except RuntimeError as e:
+                log.line(f"截圖失敗：{e}")
+        if img is None:
+            if window_lost is None:
+                window_lost = time.time()
+                log.say("暫時抓不到遊戲視窗（被切走或最小化？），等它回來")
+            if time.time() - window_lost > WINDOW_GRACE:
+                reason = f"遊戲視窗 {WINDOW_GRACE} 秒都抓不到"
+                notify("城戰派兵", "抓不到遊戲視窗，已經停止")
+                break
+            nap(1)
+            continue
+        if window_lost is not None:
+            log.say("✅ 遊戲視窗回來了，繼續")
+            window_lost = None
         scale = img_scale(win, img)
         h, w = img.shape[:2]
         items = ocr(img)
@@ -253,7 +280,7 @@ def main():
             waiting_since = None
 
         if act.kind == "wait":
-            time.sleep(act.seconds)
+            nap(act.seconds)
             continue
 
         # ---- 點下去 ----
@@ -265,7 +292,7 @@ def main():
         if len(taps) >= MAX_TAPS_PER_MIN:
             log.say("一分鐘內點太多下都沒進展，先緩 30 秒")
             notify("城戰派兵", "點很多次都沒進展，可能要看一下")
-            time.sleep(30)
+            nap(30)
             taps = []
             continue
         if same >= SAME_BEFORE_WARN and not warned:
@@ -293,11 +320,15 @@ def main():
             camera_on_city = True
             go_presses += 1
             if go_presses > GO_WITHOUT_DIALOG:
-                log.say(f"連按 {go_presses} 次前往都沒出現艦隊視窗，先停下來")
-                log.snapshot(img, "siege_go_loop", items, "前往一直沒開出艦隊視窗")
-                notify("城戰派兵", "按前往一直沒出現出征畫面，需要看一下")
-                reason = "前往一直沒開出艦隊視窗"
-                break
+                # 不整個結束：城戰只有一小時，人不在場時收工等於後面全部白費。
+                # 停手一陣子、存圖、通知，之後從頭再試。
+                log.say(f"連按 {go_presses} 次前往／進攻都沒出現艦隊視窗，"
+                        f"先停手 {GO_LOOP_PAUSE} 秒再試")
+                log.snapshot(img, "siege_go_loop", items, "前往／進攻一直沒開出艦隊視窗")
+                notify("城戰派兵", "按前往／進攻一直沒出現出征畫面，可能要看一下")
+                go_presses = 0
+                nap(GO_LOOP_PAUSE)
+                continue
         elif act.why.startswith("鏡頭已經在城市上"):
             centre_misses += 1
             if centre_misses >= CENTRE_MISS_WARN:
@@ -307,7 +338,7 @@ def main():
                     log.snapshot(img, "siege_centre_miss", items, "正中央叫不出彈窗")
                     notify("城戰派兵", "點畫面中央叫不出城市，請把鏡頭移回目標城市")
                     centre_warned = True
-                time.sleep(CENTRE_MISS_PAUSE)
+                nap(CENTRE_MISS_PAUSE)
         time.sleep(SETTLE)
 
     kb.restore()
