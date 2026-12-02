@@ -55,10 +55,10 @@ s = read(MAP + [("進攻", *ATTACK, 0.9)])
 check("還是認成城市彈窗（舊版當成地圖，一直點正中央）", s.kind, "city")
 check("有進攻鈕", s.buttons.get("進攻"), ATTACK)
 
-print("\n── OCR 把「進攻」讀錯 ──")
-for text in ("进攻", "谁攻", "迸攻", " 進 攻 "):
+print("\n── 簡體與空白 ──")
+for text in ("进攻", " 進 攻 "):
     s = read(MAP + [(text, *ATTACK, 0.9)])
-    check(f"「{text}」也算進攻鈕", s.buttons.get("進攻"), ATTACK)
+    check(f"「{text}」算進攻鈕", s.buttons.get("進攻"), ATTACK)
 
 print("\n── 不能誤認的 ──")
 s = read(MAP)
@@ -67,6 +67,36 @@ s = read(MAP + [("進攻營地F0", 450, 980, 0.9)])
 check("正中央的城市名「進攻營地F0」也不是按鈕", s.kind, "map")
 s = read(MAP + [("進攻", 450, 300, 0.9)])
 check("畫面上半部的「進攻」字樣不算", s.kind, "map")
+s = read(MAP + [("進攻", 450, 816, 0.9)])
+check("正中央城市標籤被讀成「進攻」（y 0.51）不算", s.kind, "map")
+s = read(MAP + [("進攻", 450, 1450, 0.9)])
+check("最下面聊天室的「進攻」不算", s.kind, "map")
+s = read(MAP + [("進攻", 100, 1000, 0.9)])
+check("左側清單位置的「進攻」不算", s.kind, "map")
+for text in ("攻城", "谁攻", "強攻", "進攻3次"):
+    s = read(MAP + [(text, *ATTACK, 0.9)])
+    check(f"「{text}」不算進攻鈕", s.kind, "map")
+s = read([("城市爭奪戰", 450, 320, 0.9), ("今日城戰任務", 450, 500, 0.9),
+          ("城戰進行中", 450, 400, 0.9), ("進攻", *ATTACK, 0.9)])
+check("城市爭奪戰面板裡有「進攻」字樣：還是當面板（關掉，不按）", s.kind, "panel")
+s = read(MAP + [("選擇艦隊", 450, 200, 0.9), ("進攻", *ATTACK, 0.9)])
+check("選擇艦隊視窗不受影響", s.kind, "fleets")
+
+print("\n── 我方城市彈窗（原本的流程）不受影響 ──")
+s = read(MAP + [("城市：堡壘F2", 450, 700, 0.9), ("集結", 200, 950, 0.9),
+                ("徵募", 350, 950, 0.9), ("守軍", 550, 950, 0.9),
+                ("前往", 700, 950, 0.9)],
+         [("城市：堡壘F2", 1, 1, 0.9)])
+check("四顆鈕都在、沒有多出進攻", sorted(s.buttons), sorted(["集結", "徵募", "守軍", "前往"]))
+check("按前往", siege.plan(s, "防守堡壘F2").at, (700, 950))
+
+print("\n── 有設目標而且是別座城：不按 ──")
+s = read(MAP + [("城市：營地E1", 450, 700, 0.9), ("進攻", *ATTACK, 0.9)],
+         [("城市：營地E1", 1, 1, 0.9)])
+check("回報開錯城市", siege.plan(s, "進攻營地F0").kind, "reset")
+s = read(MAP + [("進攻", *ATTACK, 0.9)])
+check("標題讀不到時先等，不直接按（交給主程式多看幾次）",
+      siege.plan(s, "進攻營地F0").kind, "wait")
 
 print("\n── 有前往就先按前往 ──")
 s = siege.SiegeScreen("city", city="堡壘F2",

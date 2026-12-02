@@ -345,25 +345,26 @@ def _find(items, *keys):
 
 
 def _is_attack(text):
-    """是不是「進攻」那顆鈕。OCR 常把第一個字讀錯（进攻、谁攻、進玫…），
-    所以只要是短短一段、含「攻」、又不是「進攻堡壘F2」這種城市名就算。"""
-    t = re.sub(r"\s+", "", text)
-    if any(k in t for k in ATTACK_BUTTONS):
-        return len(t) <= 4 and not split_target(t)
-    return 0 < len(t) <= 3 and "攻" in t
+    """是不是「進攻」那顆鈕：整段字就是「進攻」。
+
+    只認完全相符。畫面上別處也會有「攻」字（城戰任務的「攻城」、
+    城市名「進攻營地F0」、聊天室），放寬去猜 OCR 錯字容易點錯東西。"""
+    return re.sub(r"\s+", "", text) in ATTACK_BUTTONS
 
 
 def _popup_buttons(items, w, h):
-    """城市彈窗下排的按鈕 -> 位置。進攻鈕一律記在 ATTACK_KEY 底下。"""
+    """城市彈窗下排的按鈕 -> 位置。進攻鈕一律記在 ATTACK_KEY 底下。
+
+    下排按鈕實測都在 y > 0.55（正中央的城市標籤在 0.51，不會被算進來）。
+    進攻鈕另外排除最下面的聊天室（> 0.84）和左側目標清單（x < 0.25）。"""
     buttons = {}
     low = [i for i in items if i[2] / h > 0.55]
     for key in ("集結", "徵募", "守軍", "前往"):
         hit = _find(low, key)
         if hit:
             buttons[key] = (hit[1], hit[2])
-    # 進攻鈕的位置沒在錄影裡量過，範圍放寬一點；但排除左側目標清單
-    for text, cx, cy, conf in items:
-        if 0.25 < cx / w < 0.85 and cy / h > 0.45 and _is_attack(text):
+    for text, cx, cy, conf in low:
+        if 0.25 < cx / w < 0.85 and cy / h < 0.84 and _is_attack(text):
             buttons[ATTACK_KEY] = (cx, cy)
             break
     return buttons
@@ -416,12 +417,6 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
     if title:
         name = _read_title(img, title, ocr_fn)
         return SiegeScreen(kind="city", city=name, buttons=buttons, size=(w, h))
-    # 敵方城市的彈窗標題可能沒讀到「城市：」（或根本長得不一樣）。
-    # 舊版這時會當成地圖、一直點正中央，彈窗開著卻永遠不按「進攻」。
-    # 正中央附近有一顆單獨的「進攻」鈕就當成彈窗，標題算不確定。
-    if ATTACK_KEY in buttons:
-        return SiegeScreen(kind="city", city=None, buttons=buttons, size=(w, h))
-
     # ---- 「城市爭奪戰」總覽面板（今日城戰任務、在線獎勵）
     # 實測 IMG_8939 141–204 秒一直開著。它也有「城戰進行中」字樣，
     # 舊版會把它當成地圖，一直點正中央（點到面板裡的獎勵說明），永遠叫不出城市。
@@ -430,6 +425,13 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
         head = _find(items, "城市爭奪戰", "城市争夺战")
         top_y = head[2] if head else panel[2] - 0.14 * h
         return SiegeScreen(kind="panel", close_at=_close_x(img, top_y), size=(w, h))
+
+    # ---- 沒讀到標題的城市彈窗（敵方城市）
+    # 標題可能沒讀到「城市：」，舊版會當成地圖、一直點正中央，
+    # 彈窗開著卻永遠不按「進攻」。下排有一顆「進攻」鈕就當成彈窗，標題算不確定。
+    # 放在面板判斷之後：面板裡的字不能被當成彈窗。
+    if ATTACK_KEY in buttons:
+        return SiegeScreen(kind="city", city=None, buttons=buttons, size=(w, h))
 
     # ---- 地圖：讀左側目標清單
     # 整張讀會漏字：實測「防守堡壘E1」被讀成「防守堡壘E」，代號整個不見。
