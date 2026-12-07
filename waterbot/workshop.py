@@ -535,6 +535,38 @@ def slot_guesses(tray, py, u):
     return [(int(a + f * (b - a)), y) for f in (0.30, 0.65, 0.5)]
 
 
+ORDER_PITCH = 2.62      # 相鄰兩張訂單「+N」的間距（格）；她的 Mac 截圖 +32→+38 是 2.62
+BAR_EDGE = (-0.6, 7.6)  # 遊戲畫面左右邊緣（格），訂單列在這之外就看不到
+
+
+def bar_may_hide(orders, grid):
+    """訂單列左邊、右邊可能還有看不到的訂單嗎：(左, 右)。
+
+    下一張（上一張）訂單的「+N」如果會落在畫面裡，卻沒讀到，就是真的沒有；
+    會落在畫面外，就可能被捲走了，要滑過去看。
+    """
+    if not orders:
+        return False, False
+    left, right = grid.at(BAR_EDGE[0], 0)[0], grid.at(BAR_EDGE[1], 0)[0]
+    step = ORDER_PITCH * grid.cw
+    return orders[0].x - step < left, orders[-1].x + step > right
+
+
+def bar_shift(before, after, grid):
+    """訂單列滑了多少像素（往左滑是負的）：用兩張畫面上同樣的「+N」對齊。
+
+    同樣獎勵的配對算出位移，取最多配對同意的那個。對不起來回傳 None。
+    """
+    tol = 0.3 * grid.cw
+    cands = [a.x - b.x for b in before for a in after if a.reward == b.reward]
+    best, votes = None, 0
+    for dx in cands:
+        n = sum(1 for d in cands if abs(d - dx) <= tol)
+        if n > votes or (n == votes and best is not None and abs(dx) < abs(best)):
+            best, votes = dx, n
+    return best
+
+
 def read_orders(img, items, grid):
     """看得到的訂單：獎勵 +N、托盤上的物品位置、綠勾、完成按鈕。
 

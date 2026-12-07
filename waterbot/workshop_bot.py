@@ -51,6 +51,11 @@ PAUSE_FILE = os.path.join(HERE, "PAUSE")
 NTFY_FILE = os.path.join(HERE, "ntfy_topic.txt")   # 手機通知的頻道名稱（自己建，不進 git）
 
 SETTLE_TAP = 0.45       # 點完等畫面反應
+INFO_WAIT = 1.2         # 點完沒看到選取框或名字，最多再等這麼久
+SWIPE_V = -1.75         # 滑訂單列的高度（格）：角色身上，避開最上面一排、托盤和右上角購物車
+SWIPE_U = (5.8, 1.3)    # 一次滑 4.5 格（不到一個畫面寬，前後兩張畫面一定有同一張訂單可以對齊）
+SWIPES_MAX = 6          # 單方向最多滑幾次
+SETTLE_SWIPE = 0.9      # 滑完等訂單列停下來
 SETTLE_DRAG = 0.8       # 拖完等合成動畫
 SETTLE_POPUP = 0.7      # 圖鑑彈窗跳出來的時間
 # 外觀距離小於這個就當成同一種棋子。錄影量到：同一種棋子（含跳動、閃光動畫）
@@ -84,6 +89,15 @@ class Halt(Exception):
     def __init__(self, msg, kind="stop"):
         super().__init__(msg)
         self.kind = kind
+
+
+def merged(pa, pb):
+    """兩個一樣的棋子合成後是什麼：(名字, 等級)。認不出來或已經最高級回傳 None。"""
+    ka, kb = (pa.kind if pa else None), (pb.kind if pb else None)
+    if not ka or not kb or (ka.chain, ka.level) != (kb.chain, kb.level) or ka.is_max:
+        return None
+    names = wd.chain_names(ka.chain)
+    return names[ka.level], ka.level + 1
 
 
 def window_now(wid):
@@ -188,9 +202,14 @@ class Bot:
         self.sigs = {}            # (r, c) -> 外觀特徵（認名字那時候的）
         self.cache = []           # [(特徵, 名字, 等級)]：認過的外觀
         self.unreadable = {}      # (r, c) -> 什麼時候點了卻讀不到名字
+        self.guessed = set()      # 只靠外觀猜的格子（家園幣、體力瓶各級長很像，拖之前要先確認）
         self.selected = None      # 目前選取的格子（再點一次生產器就會生產！）
         self.sel_known = False    # selected 是確認過的，還是猜的
         self.orders_seen = {}     # 訂單的 key -> needs
+        self.bar_off = 0.0        # 訂單列從最左邊往左捲了幾像素（key 用「捲到最左邊時的位置」）
+        self.hidden = {}          # 掃訂單列時看過的訂單：key -> Order
+        self.scan_due = True      # 要不要掃一次訂單列（剛開始、交單之後）
+        self.scan_tried = set()   # 看不到的單湊齊了、為它掃過一次的（避免一直來回滑）
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
         self.warehouse_full = False
@@ -314,17 +333,29 @@ class Bot:
         給 rc 的話，那一格沒有選取框就回傳空的 Info：點擊沒生效時，
         資訊列顯示的還是上一個選的東西，不能拿來當這一格的名字。
         """
-        img = grab(self.win)
         self.sel_ok = True
         tapped, self.just_tapped = self.just_tapped == rc, None
-        if rc is not None and not W.is_selected(img, self.grid, rc):
+        # 選取框和資訊列是動畫慢慢出來的（她的 Mac 上生產器常常 0.45 秒還沒出來），
+        # 所以沒看到就再等一下重看，最多 INFO_WAIT 秒
+        end = time.time() + (INFO_WAIT if rc is not None else 0)
+        while True:
+            img = grab(self.win)
+            sel = rc is None or W.is_selected(img, self.grid, rc)
+            info = W.Info()
+            if sel:
+                info = W.read_info(W.crop_ocr(img, self.grid, W.INFO_BAR, ocr), self.grid)
+                if info.name or rc is None:
+                    break
+            if time.time() >= end:
+                break
+            time.sleep(0.25)
+        if not sel:
             self.sel_ok = False
             self.where_selected(img, rc, tapped)
             return W.Info()
         if rc is not None and tapped:
             self.mismatch = 0               # 剛點的那一格確實選起來了
-        items = W.crop_ocr(img, self.grid, W.INFO_BAR, ocr)
-        return W.read_info(items, self.grid)
+        return info
 
     def where_selected(self, img, rc, tapped):
         """rc 沒選起來：看選取框在哪，順便記下現在選著哪一格。
@@ -449,8 +480,7 @@ class Bot:
         todo = []
         for c in cells:
             if c.kind in ("empty", "wood"):
-                self.pieces.pop(c.rc, None)
-                self.sigs.pop(c.rc, None)
+                self.forget(c.rc)
                 continue
             p = self.pieces.get(c.rc)
             if p is not None and W.sig_dist(self.sigs.get(c.rc), c.sig) < SIG_SAME:
@@ -461,11 +491,17 @@ class Bot:
                 self.pieces[c.rc] = P.Piece(c.rc, hit[0], hit[1], web=c.kind == "web",
                                             gen=c.gen or self._is_gen(hit[0], hit[1]))
                 self.sigs[c.rc] = c.sig
+                self.guessed.add(c.rc)
                 continue
-            self.pieces.pop(c.rc, None)
+            self.forget(c.rc)
             if time.time() - self.unreadable.get(c.rc, 0) > 120:
                 todo.append(c)
         return todo
+
+    def forget(self, rc):
+        self.pieces.pop(rc, None)
+        self.sigs.pop(rc, None)
+        self.guessed.discard(rc)
 
     def _from_cache(self, sig):
         best = None
@@ -561,6 +597,7 @@ class Bot:
                         gen=c.gen or self._is_gen(info.name, info.level))
             self.pieces[c.rc] = p
             self.sigs[c.rc] = c.sig
+            self.guessed.discard(c.rc)
             if c.sig is not None:
                 self.cache.append((c.sig, info.name, info.level))
             self.stats["認棋子"] += 1
@@ -571,7 +608,95 @@ class Bot:
 
     # ------------------------------------------------------------ 訂單
     def order_key(self, o):
-        return (o.reward, round(o.x / self.grid.cw))
+        return (o.reward, round((o.x + self.bar_off) / self.grid.cw))
+
+    def swipe_bar(self, forward):
+        """滑訂單列：forward 看右邊（後面）的單。回傳 (新畫面, 讀到的字)，點不下去回傳 None。"""
+        u0, u1 = SWIPE_U if forward else SWIPE_U[::-1]
+        if not self.drag_to(self.grid.at(u0, SWIPE_V), self.grid.at(u1, SWIPE_V),
+                            "滑訂單列，看其他訂單", slow=True):
+            return None
+        time.sleep(SETTLE_SWIPE)
+        img, items = self.look()
+        if not self.fresh:
+            return None
+        return img, items
+
+    def _swipe_to_start(self, orders):
+        """一直往右滑，直到訂單列不動（捲到最左邊）。"""
+        for _ in range(SWIPES_MAX):
+            r = self.swipe_bar(False)
+            if r is None:
+                return None
+            new = W.read_orders(*r, self.grid)
+            dx = W.bar_shift(orders, new, self.grid)
+            orders = new
+            if dx is not None and abs(dx) < 0.3 * self.grid.cw:
+                break
+        self.bar_off = 0.0
+        return r
+
+    def scan_orders(self):
+        """把訂單列從最左邊滑到最右邊，每張單都讀內容。看完滑回最左邊。
+
+        中途看到可以交的單就停在那裡，讓主迴圈去按完成。
+        回傳 True 看完（要重新看畫面）；None 被打斷。
+        """
+        self.scan_due = False
+        img, items = self.img, self.items
+        orders = W.read_orders(img, items, self.grid)
+        earlier, later = W.bar_may_hide(orders, self.grid)
+        if not earlier and not later:
+            self.hidden, self.bar_off = {}, 0.0
+            return True
+        self.log.say("訂單列可能還有看不到的單，滑過去看")
+        if earlier:
+            r = self._swipe_to_start(orders)
+            if r is None:
+                return None
+            img, items = r
+        self.bar_off, seen = 0.0, {}
+        for n in range(SWIPES_MAX + 1):
+            got = self.probe_orders(img, items)
+            if got is None:
+                return None
+            for o in got:
+                seen[self.order_key(o)] = o
+            if any(o.done_at for o in got):
+                self.log.say("有一張可以交了，先交")
+                self.hidden = seen
+                return True
+            if not W.bar_may_hide(got, self.grid)[1] or n == SWIPES_MAX:
+                break
+            r = self.swipe_bar(True)
+            if r is None:
+                return None
+            img, items = r
+            dx = W.bar_shift(got, W.read_orders(img, items, self.grid), self.grid)
+            if dx is None:
+                self.log.say("滑完對不起來，不知道滑了多少，先不看後面的單")
+                self.evidence("order", img, items, note="滑訂單列之後對不起來")
+                break
+            if abs(dx) < 0.3 * self.grid.cw:
+                break                       # 滑到底了
+            self.bar_off -= dx
+        self.hidden = seen
+        self.log.say(f"訂單列一共 {len(seen)} 張：" + "、".join(
+            f"+{o.reward}" for _, o in sorted(seen.items(), key=lambda kv: kv[0][1])))
+        if self.bar_off:
+            if self._swipe_to_start(W.read_orders(img, items, self.grid)) is None:
+                return None
+        return True
+
+    def with_hidden(self, orders):
+        """畫面上的訂單 + 掃訂單列時看過、現在捲走的訂單（標成 hidden）。"""
+        vis = {self.order_key(o) for o in orders}
+        out = list(orders)
+        for k, h in self.hidden.items():
+            if k not in vis and h.needs:
+                h.hidden, h.done_at, h.slots = True, None, []
+                out.append(h)
+        return out
 
     def probe_orders(self, img, items):
         """讀訂單要什麼：點托盤上的東西看圖鑑。讀過的記起來，訂單沒變就不再點。
@@ -675,6 +800,8 @@ class Bot:
             if not still:
                 self.stats["交單"] += 1
                 self.orders_seen.clear()            # 訂單列會往前補，重讀
+                self.hidden, self.scan_tried = {}, set()
+                self.scan_due = True
                 self.stall.clear()
             return self.progress(not still, "按完成")
         if act.kind == "use":
@@ -721,6 +848,7 @@ class Bot:
             self.selected, self.sel_known = None, False
         if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
             self.selected, self.sel_known = rc, True
+            self.guessed.discard(rc)
             return True
         self.log.say(f"{rc} 原本以為是 {p.name if p else '?'}，"
                      f"下面寫的是 {info.name}（等級{info.level}），這次先不點")
@@ -728,9 +856,10 @@ class Bot:
         if info.name:
             self.pieces[rc] = P.Piece(rc, info.name, info.level, web=bool(p and p.web),
                                       gen=bool(p and p.gen) or self._is_gen(info.name, info.level))
+            self.guessed.discard(rc)
+            self.selected, self.sel_known = rc, True
         else:
-            self.pieces.pop(rc, None)
-            self.sigs.pop(rc, None)
+            self.forget(rc)
         return False
 
     def _cell_after(self, rc):
@@ -738,6 +867,12 @@ class Bot:
         return img, {c.rc: c for c in W.read_cells(img, self.grid)}[rc]
 
     def merge(self, a, b, why):
+        # 只靠外觀猜的先點一下讀名字。她的錄影裡家園幣「大量」「一疊」、各級體力瓶長得很像，
+        # 猜錯就變成兩個不一樣的東西互換位置，連續幾次就停機了
+        for rc in (a, b):
+            if rc in self.guessed and not self.confirm(rc):
+                return None                         # 認錯了，已經改成讀到的名字，重新規劃
+        pa, pb = self.pieces.get(a), self.pieces.get(b)
         if not self.drag_to(self.grid.center(*a), self.grid.center(*b), why,
                             slow=self.drag_fails > 0):
             return None
@@ -748,10 +883,17 @@ class Bot:
             time.sleep(0.6)
             img, cell = self._cell_after(a)
         bad = [s for s in (self.sigs.get(a), self.sigs.get(b)) if s is not None]
-        for rc in (a, b):                           # 兩格都變了，下輪重新認
-            self.pieces.pop(rc, None)
-            self.sigs.pop(rc, None)
+        for rc in (a, b):                           # 兩格都變了
+            self.forget(rc)
         if cell.kind == "empty":
+            # 合成結果是確定的：同一條鏈升一級。直接記下來，不要下一輪又用外觀猜
+            up = merged(pa, pb)
+            if up:
+                bc = {c.rc: c for c in W.read_cells(img, self.grid)}.get(b)
+                self.pieces[b] = P.Piece(b, up[0], up[1], web=bool(bc and bc.kind == "web"),
+                                         gen=self._is_gen(*up))
+                if bc is not None and bc.sig is not None:
+                    self.sigs[b] = bc.sig
             self.drag_fails = 0
             self.noeffect = 0
             self.stats["合成"] += 1
@@ -1119,10 +1261,21 @@ def main(argv=None):
             todo = bot.sync(img)
             if todo and bot.identify(todo):
                 continue
+            if bot.scan_due:
+                bot.scan_orders()
+                continue                        # 滑過訂單列：重新看畫面
             orders = bot.probe_orders(img, items)
             if orders is None or bot.layout_id != lid:
                 continue                        # 圖鑑沒關掉、或版面變了：重新看畫面
-            bot.check_quantities(orders)
+            bot.check_quantities(orders)        # 只看畫面上的（看不到的單本來就不會有「完成」）
+            orders = bot.with_hidden(orders)
+            alloc, _ = P.allocate(orders, P.items_of(bot.pieces))
+            ready = [o for o in orders if o.hidden and all(alloc[id(o)])
+                     and bot.order_key(o) not in bot.scan_tried]
+            if ready:                           # 看不到的單湊齊了：滑過去交
+                bot.scan_tried.update(bot.order_key(o) for o in ready)
+                bot.scan_due = True
+                continue
             empties = [rc for rc, c in bot.cells.items() if c.kind == "empty"]
             wood = {rc for rc, c in bot.cells.items() if c.kind == "wood"}
             act = P.plan(bot.pieces, empties, wood, orders, bot.energy,

@@ -18,6 +18,7 @@ import workshop_data as wd
 
 MIN_FREE = 2            # 生產前至少留幾格空
 BOTTLE_USE_BELOW = 30   # 體力低於這個才用終極體力瓶（體力上限 200，太早用會溢出浪費）
+ENERGY_NEAR_FULL = 190  # 體力到這裡就先生產：滿了之後回的體力會浪費（上限 200）
 
 
 @dataclass
@@ -218,6 +219,14 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
                 act.order = o
                 return act
 
+    # 體力快滿：先生產再做免費的事。她第一次試跑體力整場停在 200，
+    # 因為開箱子一直跑出家園幣、瓶子可以合，永遠輪不到生產
+    near_full = energy is not None and energy >= ENERGY_NEAR_FULL
+    if near_full and can_generate:
+        act = _generate(ranked, alloc, gens, pieces, free, energy, selected)
+        if act:
+            return act
+
     # 5. 家園幣、體力瓶往 5 級合
     for chain in ("家園幣", "體力瓶"):
         for lv in range(1, 5):
@@ -241,21 +250,9 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
 
     # 8. 生產：CP 最高、還缺東西的單
     if can_generate:
-        for cp, cost, o in ranked:
-            if cost is None or cost <= 0:
-                continue
-            src = _generator_for(o, alloc[id(o)], gens)
-            if src is None:
-                continue
-            if free < MIN_FREE:
-                break                                  # 先騰空間
-            if energy is not None and energy < 1:
-                # at：點這個生產器會跳體力視窗，可能有免費體力可以領
-                return Act("stop", "體力用完了", at=src, detail={"energy": True})
-            gen = pieces[src]
-            return Act("tap", f"點 {gen.name} 生產（訂單 +{o.reward}，CP {cp:.1f}）",
-                       at=src, order=o, detail={"generate": True,
-                                                "double": selected != src})
+        act = _generate(ranked, alloc, gens, pieces, free, energy, selected)
+        if act:
+            return act
 
     # 9. 騰空間
     if free < MIN_FREE:
@@ -276,6 +273,26 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
         return Act("stop", "訂單要的東西棋盤上的生產器都做不出來（可能被蜘蛛網蓋住）",
                    detail={"blocked": True})
     return Act("wait", "沒事可做")
+
+
+def _generate(ranked, alloc, gens, pieces, free, energy, selected):
+    """CP 最高、還缺東西的單，點它的生產器。空間不夠回傳 None（先騰空間）。"""
+    for cp, cost, o in ranked:
+        if cost is None or cost <= 0:
+            continue
+        src = _generator_for(o, alloc[id(o)], gens)
+        if src is None:
+            continue
+        if free < MIN_FREE:
+            return None                                # 先騰空間
+        if energy is not None and energy < 1:
+            # at：點這個生產器會跳體力視窗，可能有免費體力可以領
+            return Act("stop", "體力用完了", at=src, detail={"energy": True})
+        gen = pieces[src]
+        return Act("tap", f"點 {gen.name} 生產（訂單 +{o.reward}，CP {cp:.1f}）",
+                   at=src, order=o, detail={"generate": True,
+                                            "double": selected != src})
+    return None
 
 
 def _pick_pair(same, wood):

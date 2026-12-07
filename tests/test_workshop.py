@@ -326,6 +326,18 @@ ps = board(GEN, pc((0, 0), "魚", 1))
 a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 0)
 check("體力 0：停下來（之後通知）", (a.kind, a.detail.get("energy")), ("stop", True))
 
+# 體力快滿：先生產，不要一直開箱子、合家園幣（她第一次試跑體力整場停在 200）
+ps = board(GEN, pc((0, 0), "一枚家園幣", 1), pc((0, 1), "一枚家園幣", 1), pc((0, 2), "存錢筒", 1))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 200)
+check("體力 200：先生產", (a.kind, a.detail.get("generate")), ("tap", True))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 120)
+check("體力 120：免費的家園幣先合", (a.kind, a.at in ((0, 0), (0, 1))), ("drag", True))
+check("合成結果：同鏈升一級", B.merged(pc((0, 0), "大量家園幣", 3), pc((0, 1), "大量家園幣", 3)),
+      ("一疊家園幣", 4))
+check("合成結果：不一樣或最高級就不知道",
+      (B.merged(pc((0, 0), "大量家園幣", 3), pc((0, 1), "一疊家園幣", 4)),
+       B.merged(pc((0, 0), "一堆家園幣", 5), pc((0, 1), "一堆家園幣", 5))), (None, None))
+
 cheap = order(30, ("生魚片", 2), x=100)       # 有一條魚，還要 1 點體力 → CP 30
 dear = order(40, ("魚餅", 3), x=300)          # 還要 3 點 → CP 13
 ps = board(GEN, pc((0, 0), "魚", 1))
@@ -434,10 +446,24 @@ class FakeGame:
         self.shift_after = None     # 點了幾下之後，棋盤整個往右錯一格（版面變了）
         self.shift_seen = None      # 程式第一次看到錯位棋盤時，已經點了幾下
         self.cover_on_popup = False  # True：圖鑑一打開，遊戲就被別的視窗蓋住
+        self.look_alike = {}        # (名字, 等級) -> 外觀看起來像哪一個（家園幣、體力瓶各級很像）
+        self.appear = []            # [(點了幾下之後, 格子, (名字, 等級))]：之後才冒出來的棋子
+        self.scroll = 0.0           # 訂單列往左捲了幾像素
+        self.swipes = 0
 
     # ---- 畫面
     def order_pos(self, i):
-        return self.g.at(2.0 + 2.6 * i, -1.5)
+        x, y = self.g.at(2.1 + W.ORDER_PITCH * i, -1.5)
+        return x - self.scroll, y
+
+    def order_shown(self, i):
+        """「+N」在畫面裡才讀得到（訂單列捲走的看不到）。"""
+        x = self.order_pos(i)[0]
+        return self.g.at(W.BAR_EDGE[0], 0)[0] <= x <= self.g.at(W.BAR_EDGE[1], 0)[0]
+
+    def max_scroll(self):
+        last = 2.1 + W.ORDER_PITCH * (len(self.orders) - 1)
+        return max(0.0, (last - 6.8) * self.g.cw)
 
     def done(self, o):
         have = [v for rc, v in self.board.items() if rc not in self.webs]
@@ -450,6 +476,8 @@ class FakeGame:
         out.append((str(self.energy), *g.at(0.6, -3.0), 1.0))
         for i, o in enumerate(self.orders):
             x, y = self.order_pos(i)
+            if not self.order_shown(i):
+                continue
             out.append((f"+{o[0]}", x, y, 1.0))
             if self.done(o):
                 out.append(("完成", int(x - 0.9 * g.cw), g.at(0, -1.0)[1], 1.0))
@@ -515,6 +543,10 @@ class FakeGame:
         return False
 
     def read_cells(self, img, grid):
+        for t, rc, piece in list(self.appear):
+            if self.taps >= t and rc not in self.board:
+                self.board[rc] = piece
+                self.appear.remove((t, rc, piece))
         out = []
         for r in range(W.ROWS):
             for c in range(W.COLS):
@@ -527,7 +559,7 @@ class FakeGame:
                     out.append(W.Cell(r, c, "web" if rc in self.webs else "piece",
                                       gen=bool(k and k.kind == "gen"),
                                       sel=rc == self.selected and not self.hide_sel,
-                                      sig=sigvec(n, lv)))
+                                      sig=sigvec(*self.look_alike.get((n, lv), (n, lv)))))
                 else:
                     out.append(W.Cell(r, c, "empty"))
         return out
@@ -560,6 +592,8 @@ class FakeGame:
                 self.popup = None
             return
         for i, o in enumerate(self.orders):
+            if not self.order_shown(i):
+                continue
             ox, oy = self.order_pos(i)
             if self.done(o) and abs(x - (ox - 0.9 * g.cw)) < 0.5 * g.cw \
                     and abs(y - g.at(0, -1.0)[1]) < 0.3 * g.cw:
@@ -627,6 +661,11 @@ class FakeGame:
     def drag(self, win, p0, p1, scale=1.0, **kw):
         self.drags += 1
         a, b = self.g.to_cell(*p0), self.g.to_cell(*p1)
+        ya, yb = self.g.at(0, -2.2)[1], self.g.at(0, -0.5)[1]
+        if a is None and ya <= p0[1] <= yb and ya <= p1[1] <= yb:     # 滑訂單列
+            self.swipes += 1
+            self.scroll = min(max(self.scroll + (p0[0] - p1[0]), 0.0), self.max_scroll())
+            return
         if a is None or a not in self.board or a in self.webs or not self.drag_ok:
             return
         if b is None:
@@ -955,6 +994,39 @@ check("W：做滿動作數正常結束不打包", game.packed, {})
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
 log = run(game, "--dry-run")
 check("W：乾跑一定打包", len(game.packed), 1)
+
+# AA. 合成完直接記成升一級：一疊家園幣長得像大量家園幣，也不會被當成大量再拖去合
+coins = {(0, 0): ("大量家園幣", 3), (0, 1): ("大量家園幣", 3), (0, 2): ("大量家園幣", 3)}
+game = FakeGame(coins, [(30, [("生魚片", 2)])], energy=6)
+game.look_alike = {("一疊家園幣", 4): ("大量家園幣", 3)}
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AA：合成後的一疊家園幣沒被當成大量再合（沒有拖了沒合成）",
+      ("拖了沒合成" in log or "還不是空的" in log, game.events.count("merge 一疊家園幣")), (False, 1))
+
+# AB. 之後才冒出來、只靠外觀猜的棋子：拖之前先點一下確認，認錯就不拖
+game = FakeGame({(0, 0): ("大量家園幣", 3)}, [(30, [("生魚片", 2)])], energy=6)
+game.look_alike = {("一疊家園幣", 4): ("大量家園幣", 3)}
+game.appear = [(1, (0, 1), ("一疊家園幣", 4))]
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AB：外觀猜成大量家園幣的，確認後發現是一疊，沒有拖",
+      (game.drags, "原本以為是" in log), (0, True))
+
+# AC. 訂單列有 5 張、畫面只看得到 3 張：滑過去讀完，最划算的在後面也會做，湊齊了滑過去交
+far = [(10, [("烤魚丸", 5)]), (11, [("長褲", 10)]), (12, [("烤魚丸", 5)]),
+       (13, [("長褲", 10)]), (90, [("魚餅", 3)])]
+game = FakeGame({(2, 2): ("生魚片", 2), (2, 3): ("生魚片", 2)}, far, energy=6)
+check("AC：一開始只看得到 3 張", sum(game.order_shown(i) for i in range(5)), 3)
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AC：滑過去讀到全部 5 張", "訂單列一共 5 張" in log, True)
+check("AC：後面那張 +90 有做、有交", ("merge 魚餅" in game.events, "deliver+90" in game.events),
+      (True, True))
+check("AC：沒有亂點", game.bad, [])
+
+# AD. 一開始訂單列就捲到後面：先滑回最左邊，前面那張可以交的會交
+game = FakeGame({(2, 2): ("魚餅", 3)}, [(70, [("魚餅", 3)])] + far[:4], energy=6)
+game.scroll = game.max_scroll()
+log = run(game, "--no-generate", "--max-actions", "2")
+check("AD：捲在後面也找得到最前面那張、交掉", "deliver+70" in game.events, True)
 
 print()
 if fails:

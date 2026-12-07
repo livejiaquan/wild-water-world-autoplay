@@ -167,3 +167,4 @@ class Order:
     done_at: tuple = None           # 「完成」按鈕
     tray: tuple = None              # 托盤左右邊界 (x0, x1)
     slots: list = field(default_factory=list)   # 托盤上可能放物品的位置，點了看圖鑑
+    hidden: bool = False            # 訂單列捲走、現在畫面上看不到（不能按完成、不能點）
