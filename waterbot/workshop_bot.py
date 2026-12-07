@@ -47,6 +47,10 @@ from winio import (click_bg, covered_by, drag, find_windows, grab, img_scale, mo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out", "workshop")
+NAMES_FILE = "學到的名字.json"   # 放在 OUT 裡：跑的時候學到的台版名字，下次開也記得
+RATES_FILE = "生產紀錄.json"     # 放在 OUT 裡：每種生產器實際生出什麼（估體力用，越跑越準）
+DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停（體力在白花）
+BAR_SHOTS = 12          # 每次執行最多存幾張滑訂單列的截圖
 STOP_FILE = os.path.join(HERE, "STOP")
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
 NTFY_FILE = os.path.join(HERE, "ntfy_topic.txt")   # 手機通知的頻道名稱（自己建，不進 git）
@@ -91,6 +95,24 @@ class Halt(Exception):
     def __init__(self, msg, kind="stop"):
         super().__init__(msg)
         self.kind = kind
+
+
+def load_json(name):
+    try:
+        with open(os.path.join(OUT, name), encoding="utf-8") as f:
+            return dict(json.load(f))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_json(name, data):
+    os.makedirs(OUT, exist_ok=True)
+    with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+
+
+def load_names():
+    return load_json(NAMES_FILE)
 
 
 def merged(pa, pb):
@@ -213,6 +235,13 @@ class Bot:
         self.scan_due = True      # 要不要掃一次訂單列（剛開始、交單之後）
         self.scan_tried = set()   # 看不到的單湊齊了、為它掃過一次的（避免一直來回滑）
         self.scan_fails = 0       # 連續幾次掃到一半被打斷
+        self.bar_shots = 0
+        self.expect = {}          # (r, c) -> 合成出來「應該是」什麼（wd.Kind），讀到名字時拿來學台版名字
+        self.expect_up = {}       # (r, c) -> 兩個表上沒有的 (名字, 等級) 合出來的，讀到結果時反推它是哪條鏈
+        self.nomerge = set()      # 表上沒有、試過拖在一起也合不起來的 (名字, 等級)
+        self.born = {}            # (r, c) -> 剛生出來、還沒認的棋子是哪種生產器生的
+        self.dry = 0              # 連續生產幾次都沒有合成或交單
+        self.coins = 0            # 這次交單拿到的家園幣
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
         self.warehouse_full = False
@@ -516,6 +545,49 @@ class Bot:
         self.sigs.pop(rc, None)
         self.guessed.discard(rc)
 
+    def learn(self, rc, info):
+        """rc 是合成出來的、我們知道它「應該是」哪條鏈幾級：讀到的名字表上沒有但等級對，
+        就是台版名字跟表不一樣（例如舊布 = 碎布），記下來。回傳學到的 Kind 或 None。"""
+        k = self.expect.pop(rc, None)
+        if not k or not info.name or info.level != k.level or wd.lookup(info.name, info.level):
+            return None
+        self._remember(info.name, k)
+        return k
+
+    def learn_up(self, rc, info):
+        """rc 是兩個表上沒有的東西合出來的：結果的名字表上有，就知道原本那個是同一條鏈的低一級
+        （例如兩個「舊布」合出「長繩（2 級）」，舊布就是布鏈 1 級）。"""
+        src = self.expect_up.pop(rc, None)
+        if not src or not info.name or info.level != src[1] + 1:
+            return
+        k = wd.lookup(info.name, info.level)
+        if k and wd.lookup(src[0], src[1]) is None:
+            self._remember(src[0], wd.lookup(wd.chain_names(k.chain)[src[1] - 1], src[1]))
+
+    def _remember(self, name, k):
+        wd.ALIASES[wd.norm(name)] = k.name
+        self.log.say(f"學到新名字：{name} = {k.name}（{k.chain} {k.level} 級）")
+        try:
+            known = load_names()
+            known[wd.norm(name)] = k.name
+            save_json(NAMES_FILE, known)
+        except OSError as e:
+            self.log.line(f"  [記名字失敗] {e}")
+
+    def settle_born(self):
+        """剛生出來的棋子認出來了：記下這種生產器實際生了什麼（估體力用）。"""
+        for rc, gen_chain in list(self.born.items()):
+            p = self.pieces.get(rc)
+            if p is None:
+                c = self.cells.get(rc)
+                if c is None or c.kind == "empty":
+                    del self.born[rc]
+                continue
+            del self.born[rc]
+            k = p.kind
+            if k and any(c == k.chain for c, _ in wd.PRODUCES.get(gen_chain, [])):
+                wd.observe(gen_chain, k.chain, wd.units(k.level))
+
     def _from_cache(self, sig):
         best = None
         for s, name, lv in self.cache:
@@ -606,6 +678,8 @@ class Bot:
                 self.log.line(f"  {note}")
                 continue
             self.selected, self.sel_known = c.rc, True
+            self.learn(c.rc, info)              # 合成出來的、外觀變了要重認：順便學名字
+            self.learn_up(c.rc, info)
             p = P.Piece(c.rc, info.name, info.level, web=c.kind == "web",
                         gen=c.gen or self._is_gen(info.name, info.level))
             self.pieces[c.rc] = p
@@ -633,6 +707,13 @@ class Bot:
             return None
         time.sleep(SETTLE_SWIPE)
         img, items = self.look()
+        if self.bar_shots < BAR_SHOTS:
+            self.bar_shots += 1
+            got = W.read_orders(img, items, self.grid) if self.fresh else []
+            self.evidence("bar", img, items, force=True,
+                          note=f"滑訂單列（{'看右邊' if forward else '看左邊'}）之後：讀到 " +
+                          ("、".join(f"+{o.reward}@{(o.x - self.grid.x0) / self.grid.cw:.1f}格"
+                                     for o in got) or "沒有訂單"))
         if not self.fresh:
             return None
         return img, items
@@ -852,6 +933,8 @@ class Bot:
                         for o in W.read_orders(img, items, self.grid))
             if not still:
                 self.stats["交單"] += 1
+                self.coins += o0.reward if o0 is not None else 0
+                self.dry = 0
                 self.orders_seen.clear()            # 訂單列會往前補，重讀
                 self.hidden, self.scan_tried = {}, set()
                 self.scan_due = True
@@ -902,6 +985,11 @@ class Bot:
         if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
             self.selected, self.sel_known = rc, True
             self.guessed.discard(rc)
+            self.expect.pop(rc, None)
+            return True
+        if p and self.learn(rc, info):
+            self.selected, self.sel_known = rc, True
+            self.guessed.discard(rc)
             return True
         self.log.say(f"{rc} 原本以為是 {p.name if p else '?'}，"
                      f"下面寫的是 {info.name}（等級{info.level}），這次先不點")
@@ -945,15 +1033,21 @@ class Bot:
                 bc = {c.rc: c for c in W.read_cells(img, self.grid)}.get(b)
                 self.pieces[b] = P.Piece(b, up[0], up[1], web=bool(bc and bc.kind == "web"),
                                          gen=self._is_gen(*up))
+                self.expect[b] = wd.lookup(*up)
                 if bc is not None and bc.sig is not None:
                     self.sigs[b] = bc.sig
+            elif pa and pb and pa.kind is None and pa.key == pb.key:
+                self.expect_up[b] = (pa.name, pa.level)
             self.drag_fails = 0
+            self.dry = 0
             self.noeffect = 0
             self.stats["合成"] += 1
             return None
         # 沒合成：可能根本沒拖動，或兩個其實不是同一種、交換了位置。
         # 不管哪種，先把這兩格的外觀從快取拿掉，避免一直認錯一直拖。
         self.drag_fails += 1
+        if pa and pb and pa.kind is None and pa.name:
+            self.nomerge.add((wd.norm(pa.name), pa.level))   # 表上沒有的：不再試這一種
         self.cache = [e for e in self.cache if not any(e[0] is s for s in bad)]
         self.evidence("drag_fail", img, [], note=f"{why}：{a} 拖到 {b}，{a} 還不是空的")
         if self.drag_fails >= DRAG_FAILS_STOP:
@@ -983,10 +1077,12 @@ class Bot:
         img, _ = self.look()                        # 確認選取花了點時間，用新畫面再數一次空格
         if not self.fresh:
             return None
-        before = self.empties(img)
+        was_empty = {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"}
+        before = len(was_empty)
         if before < P.MIN_FREE:
             self.log.line(f"  只剩 {before} 格空，先不生產")
             return None
+        gen = self.pieces.get(rc)
         if not self.tap_cell(rc, "生產"):
             return None
         time.sleep(SETTLE_DRAG)
@@ -997,6 +1093,12 @@ class Bot:
         if self.fresh and self.empties(img) < before:
             self.stats["生產"] += 1
             self.noeffect = 0
+            new = was_empty - {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"}
+            if len(new) == 1 and gen is not None and gen.kind is not None:
+                self.born[new.pop()] = gen.kind.chain
+            self.dry += 1
+            if self.dry >= DRY_STOP:
+                return f"連續生產 {self.dry} 次，生出來的東西都沒辦法合成，體力可能在白花，先停下來"
             return None
         # 體力視窗長什麼樣子還沒看過，只認得有「體力」字樣的。
         # 畫面最上面的體力是圖示不是字，所以棋盤被蓋住又讀到「體力」幾乎就是它。
@@ -1195,6 +1297,9 @@ def main(argv=None):
 
     signal.signal(signal.SIGINT, on_sigint)
     os.makedirs(OUT, exist_ok=True)
+    wd.ALIASES.update(load_names())         # 之前跑的時候學到的台版名字
+    wd.OBSERVED.clear()
+    wd.OBSERVED.update(load_json(RATES_FILE))   # 之前記下的「每種生產器實際生出什麼」
     if os.path.exists(STOP_FILE):
         os.remove(STOP_FILE)
     logpath = os.path.join(OUT, "run.log")
@@ -1314,6 +1419,7 @@ def main(argv=None):
             todo = bot.sync(img)
             if todo and bot.identify(todo):
                 continue
+            bot.settle_born()
             if bot.scan_due:
                 bot.scan_orders()
                 continue                        # 滑過訂單列：重新看畫面
@@ -1343,7 +1449,8 @@ def main(argv=None):
             act = P.plan(bot.pieces, empties, wood, orders, bot.energy,
                          warehouse_full=bot.warehouse_full,
                          reward_waiting=W.reward_badge(img, bot.grid),
-                         can_generate=bot.can_generate, selected=bot.selected)
+                         can_generate=bot.can_generate, selected=bot.selected,
+                         nomerge=bot.nomerge)
             if args.dry_run:
                 log.say(f"［乾跑］認得 {len(bot.pieces)} 個棋子，體力 {bot.energy}，"
                         f"訂單 {len(orders)} 張")
@@ -1401,9 +1508,17 @@ def main(argv=None):
         reason = f"程式出錯：{ex}"
     finally:
         kb.restore()
+        try:
+            if wd.OBSERVED:
+                save_json(RATES_FILE, wd.OBSERVED)
+        except OSError as ex:
+            log.line(f"  [記生產紀錄失敗] {ex}")
     problem = not (reason in NORMAL_ENDS or reason.startswith("做滿"))
     if problem and bot.img is not None:
         bot.evidence("stop", note=reason, force=True)
+    spent = bot.stats["生產"]
+    log.say(f"這次花了 {spent} 點體力生產，交了 {bot.stats['交單']} 張單，拿到 {bot.coins} 家園幣"
+            + (f"（每點體力 {bot.coins / spent:.2f} 個）" if spent else ""))
     log.say(f"收工：{reason}")
     log.finish(bot.stats, reason)
     pack(report, reason, bot.stats, always=args.dry_run or problem)

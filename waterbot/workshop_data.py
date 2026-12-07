@@ -44,7 +44,6 @@ CHAINS = {
 }
 
 # 生產器從幾級開始出哪條鏈（主產物、副產物）。
-# 副產物是機率掉落，估體力時用 BYPRODUCT_COST 倍計算。
 PRODUCES = {
     "魚鉤": [("魚", 4), ("魚皮", 5)],
     "魚骨針": [("布", 4), ("紙", 5)],
@@ -53,7 +52,30 @@ PRODUCES = {
     "玻璃": [("水", 5)],
     "珊瑚": [("珍珠", 5)],
 }
-BYPRODUCT_COST = 3
+# 點一下生產器，平均出幾個「1 級單位」的某條鏈。掉落機率沒有公開資料，
+# 先猜主產物 0.7、副產物 0.3，跑的時候把實際生出來的記下來（observe），越跑越準。
+PRIOR_MAIN, PRIOR_BY = 0.7, 0.3
+PRIOR_TAPS = 8          # 猜的值當成「看過 8 次」的份量，實際次數多了就以實際為主
+OBSERVED = {}           # 生產器鏈 -> {"taps": 次數, 產物鏈: 累計單位}
+
+
+def observe(gen_chain, chain, n_units):
+    """記一次：gen_chain 的生產器生出了 chain 的東西（n_units 個 1 級單位）。"""
+    o = OBSERVED.setdefault(gen_chain, {"taps": 0})
+    o["taps"] += 1
+    o[chain] = o.get(chain, 0) + n_units
+
+
+def rate(gen_chain, gen_level, chain):
+    """這個生產器點一下，平均出幾個 1 級單位的 chain。出不了回傳 0。"""
+    avail = [c for c, lv in PRODUCES.get(gen_chain, []) if gen_level >= lv]
+    if chain not in avail:
+        return 0.0
+    main = PRODUCES[gen_chain][0][0]
+    prior = 1.0 if len(avail) == 1 else (PRIOR_MAIN if chain == main else PRIOR_BY)
+    o = OBSERVED.get(gen_chain, {})
+    return (prior * PRIOR_TAPS + o.get(chain, 0)) / (PRIOR_TAPS + o.get("taps", 0))
+
 
 # 台版名字跟簡體字面轉換不一樣、或 OCR 常讀錯的寫法 → 表上的名字
 ALIASES = {

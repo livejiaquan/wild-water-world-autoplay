@@ -376,6 +376,47 @@ ps = board(GEN, pc((0, 0), "寶箱", 1))
 a = P.plan(ps, free_of(ps), set(), [], 50)
 check("寶箱：有空間就點（不花體力）", (a.kind, a.at), ("use", (0, 0)))
 
+# 排訂單順序（schedule）：同樣的體力換最多家園幣
+wd.OBSERVED.clear()
+DRY = pc((4, 3), "鹹魚風乾機", 5)        # 5 級：魚（主）和魚皮（副）一起掉
+ps = board(DRY)
+skin, fish = order(38, ("魚蛋白", 6)), order(34, ("香煎魚排", 7))
+ranked, _, _ = P.schedule([fish, skin], P.items_of(ps), [DRY])
+cost = {o.reward: c for _, c, o in ranked}
+# 分開算：魚 64÷0.7 = 91、魚皮 32÷0.3 = 107，加起來 198。一起算：點 91 下做完香煎魚排時
+# 已經順便掉了 27 個魚皮，魚蛋白只要再點 15 下，總共 106
+check("同一台生產器的主、副產物一起算：先做香煎魚排，魚蛋白只要再補一點",
+      ([o.reward for _, _, o in ranked], round(cost[34]), round(cost[38])), ([34, 38], 91, 15))
+
+ps = board(DRY, pc((0, 0), "烤魚丸", 5))
+a5, a6 = order(10, ("烤魚丸", 5)), order(40, ("烤魚", 6))
+ranked, alloc, _ = P.schedule([a6, a5], P.items_of(ps), [DRY])
+check("棋盤上的東西只算給一張單（兩張合計還要 32 個魚，不是 16 個）",
+      round(sum(c for _, c, _ in ranked)), round(32 / 0.7))
+
+for _ in range(40):                       # 實際看到 40 次裡 36 次掉魚、4 次掉魚皮
+    wd.observe("魚鉤", "魚皮" if _ % 10 == 0 else "魚", 1)
+check("掉落機率照實際看到的修正（魚皮從猜的 0.3 降到接近 0.1）",
+      0.1 < wd.rate("魚鉤", 5, "魚皮") < 0.15, True)
+ranked, _, _ = P.schedule([fish, skin], P.items_of(board(DRY)), [DRY])
+check("魚皮很少掉的話，改成先做香煎魚排", [o.reward for _, _, o in ranked], [34, 38])
+wd.OBSERVED.clear()
+
+ps = board(GEN, pc((0, 0), "怪東西", 1), pc((0, 1), "怪東西", 1), pc((0, 2), "怪東西", 2))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 50)
+check("表上沒有、但名字等級一樣的兩個：合起來", (a.kind, {a.at, a.to}), ("drag", {(0, 0), (0, 1)}))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 50, nomerge={("怪東西", 1)})
+check("試過合不起來的就不再拖", a.kind == "drag", False)
+
+ps = board(GEN, pc((0, 0), "粗紙", 1), pc((0, 1), "粗紙", 1), pc((1, 0), "禮品盒", 4),
+           pc((1, 1), "禮品盒", 4))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 50)
+check("沒有訂單要的鏈：低等級一樣的隨手合，4 級以上先不動",
+      (a.kind, {a.at, a.to}), ("drag", {(0, 0), (0, 1)}))
+ps = board(GEN, pc((0, 0), "魚", 1), pc((0, 1), "魚", 1))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("魚", 1), ("魚", 1))], 50)
+check("訂單剛好要這一級的不會被隨手合掉", a.kind == "drag", False)
+
 # 棋盤滿：先放倉庫、倉庫滿了合別單要的、都不行就停下來問
 names = [n for ch, (kind, ns) in wd.CHAINS.items() if kind == "item" and ch != "魚"
          for n in ns.split()]
@@ -468,6 +509,7 @@ class FakeGame:
         self.stale_reads = 0        # 選了新的格子後，資訊列前幾次讀到的還是上一個東西
         self.appear_selected = False  # 冒出來的棋子直接是選取狀態
         self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
+        self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
 
@@ -715,7 +757,14 @@ class FakeGame:
             return
         (na, la), (nb, lb) = self.board[a], self.board[b]
         k = wd.lookup(na, la)
-        if (na, la) == (nb, lb) and k.kind != "gen" and not k.is_max:
+        if k is None:                       # 表上沒有的東西：能不能合看 unknown_up
+            if (na, la) == (nb, lb) and self.unknown_up:
+                self.board[b] = self.unknown_up
+                del self.board[a]
+                self.events.append(f"merge {self.unknown_up[0]}")
+            elif b not in self.webs:
+                self.board[a], self.board[b] = self.board[b], self.board[a]
+        elif (na, la) == (nb, lb) and k.kind != "gen" and not k.is_max:
             self.board[b] = (wd.chain_names(k.chain)[la], la + 1)
             del self.board[a]
             self.webs.discard(b)
@@ -1113,6 +1162,27 @@ game.gen_output = ("怪東西", 1)
 log = run(game, "--max-actions", "30")
 check("AK：生出 4 個不認得的就停", ("表上查不到的「怪東西」" in reason(log),
       game.events.count("produce") <= 5), (True, True))
+
+# AL. 生產器生出表上沒有的名字，但兩個合起來是表上有的：照樣合，並學到它是哪條鏈
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚餅", 3)])], energy=50)
+game.gen_output, game.unknown_up = ("怪東西", 1), ("生魚片", 2)
+log = run(game, "--max-actions", "40")
+check("AL：不認得的東西照樣合成、學到名字、把單交掉",
+      ("學到新名字：怪東西 = 魚" in log, "deliver+30" in game.events,
+       "表上查不到的「怪東西」" in reason(log)), (True, True, False))
+wd.ALIASES.pop("怪東西", None)
+
+# AM. 一直生出合不了的東西：連續 10 次就停，不要把體力花光
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=50)
+game.gen_output = ("海鮮盛宴拼盤", 15)      # 滿級，不能合
+log = run(game, "--max-actions", "40")
+check("AM：連續生產 10 次都沒合成就停", ("體力可能在白花" in reason(log),
+      game.events.count("produce")), (True, 10))
+
+# AN. 收工時說這次每點體力換到多少家園幣
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
+log = run(game)
+check("AN：收工印出體力和家園幣", "這次花了 2 點體力生產，交了 1 張單，拿到 30 家園幣" in log, True)
 
 print()
 if fails:

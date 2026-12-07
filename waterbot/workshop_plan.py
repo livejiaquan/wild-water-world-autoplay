@@ -6,16 +6,23 @@
   3. 只合到訂單要的等級，不多合；家園幣、體力瓶合到 5 級再用。
   4. 生產前棋盤至少留 2 格空；生一個合一個，不一次按滿。
   5. 照 CP 值（訂單家園幣 ÷ 還要花的體力）決定先做哪張單。
+     體力是整體一起算的（見 schedule）：現貨只算給一張單、同一台生產器順便掉的算給別張單。
+     用 tests/sim_workshop_economy.py 比過：掉落機率跟猜的差不多時跟一張一張分開算一樣好，
+     差很多時（主產物 0.5 或 0.9）每點體力多換約兩成家園幣。
   6. 棋盤滿了：先放倉庫；倉庫也滿就合「其他訂單要的、等級比較高」的；
      還是沒空間就停下來通知（要丟東西一定要問她）。
   7. 不刪除、不賣、不花鑽石、不加速。生產器不拿來合成（會改變它生什麼，要她決定）。
 
 每次只回傳一個動作，做完重新看畫面再決定下一個。
 """
+import itertools
 from dataclasses import dataclass, field
 
 import workshop_data as wd
 
+GAMMA = 0.995           # 排訂單順序用：晚 1 點體力才拿到的家園幣打 0.995 折（約 140 點體力打對折）
+PERM_MAX = 5            # 幾張單以內把每種順序都算一遍
+TIDY_BELOW = 4          # 沒有訂單要的鏈，低於這一級的一樣的東西隨手合起來（省格子）
 MIN_FREE = 2            # 生產前至少留幾格空
 BOTTLE_USE_BELOW = 30   # 體力低於這個才用終極體力瓶（體力上限 200，太早用會溢出浪費）
 ENERGY_NEAR_FULL = 190  # 體力到這裡就先生產：滿了之後回的體力會浪費（上限 200）
@@ -65,91 +72,154 @@ def items_of(pieces):
     return {rc: p for rc, p in pieces.items() if not p.gen and p.kind is not None}
 
 
-def allocate(orders, items):
-    """把棋盤上現成的（等級剛好、沒被蜘蛛網蓋住）分給訂單，家園幣多的單先拿。
-
-    同一張單要兩個一樣的東西也算得對（一個棋子只分給一個位置）。
-    回傳 ({id(訂單): [分到的格子或 None, ...]}, 所有被分走的格子)。
-    CP 估價、合成、生產都用這同一份分配，才不會這邊算有、那邊又拿去合。
-    """
-    taken, alloc = set(), {}
-    for o in sorted(orders, key=lambda o: -o.reward):
-        got = []
-        for need in o.needs:
-            k = need.kind
-            rc = None
-            if k:
-                for p in items.values():
-                    if p.rc not in taken and not p.web and p.key == (k.chain, k.level):
-                        rc = p.rc
-                        break
-            if rc:
-                taken.add(rc)
-            got.append(rc)
-        alloc[id(o)] = got
-    return alloc, taken
-
-
-def order_cost(order, items, gens, reserved=(), got=None):
-    """這張單還要花幾點體力。做不出來回傳 None。
-
-    已經分到現貨的位置不用花；缺的，同一條鏈裡沒被分走的低級品都算進去
-    （一個 N 級 = 2^(N-1) 個 1 級）。
-    """
-    total = 0.0
-    used = set(reserved)
-    got = got or [None] * len(order.needs)
-    for need, have_rc in zip(order.needs, got):
-        if have_rc:
-            continue
-        k = need.kind
-        if k is None:
-            return None
-        want = wd.units(k.level)
-        have = 0
-        for p in sorted(items.values(), key=lambda p: -(p.level or 0)):
-            pk = p.kind
-            if p.rc in used or pk.chain != k.chain or pk.level >= k.level:
-                continue
-            if have + wd.units(pk.level) <= want:
-                have += wd.units(pk.level)
-                used.add(p.rc)
-            if have >= want:
-                break
-        miss = want - have
-        if miss <= 0:
-            continue
-        src = best_generator(k.chain, gens)
-        if src is None:
-            return None
-        total += miss * (wd.BYPRODUCT_COST if src[1] else 1)
-    return total
-
-
 def best_generator(chain, gens):
-    """棋盤上能生這條鏈的生產器：(格子, 是不是副產物)。主產物優先、等級高優先。"""
+    """棋盤上能生這條鏈的生產器：(格子, 是不是副產物)。主產物優先、等級高優先。
+
+    gens：{格子: Kind}（沒被蜘蛛網蓋住的生產器）。
+    """
     best = None
     for gen_chain, from_level, by in wd.producers(chain):
-        for p in gens:
-            k = p.kind
-            if k and k.chain == gen_chain and k.level >= from_level and not p.web:
-                cand = (by, -k.level, p.rc)
+        for rc, k in gens.items():
+            if k.chain == gen_chain and k.level >= from_level:
+                cand = (by, -k.level, rc)
                 if best is None or cand < best:
                     best = cand
     return (best[2], best[0]) if best else None
 
 
-def ranked_orders(orders, items, gens, alloc, reserved):
-    """依 CP 值排序：(cp, cost, order)。做不出來的排最後、cp = 0。"""
-    out = []
-    for o in orders:
-        cost = order_cost(o, items, gens, reserved, alloc.get(id(o)))
-        if cost is None:
-            out.append((0.0, None, o))
-        else:
-            out.append((o.reward / max(cost, 0.5), cost, o))
-    out.sort(key=lambda t: -t[0])
-    return out
+class _Seq:
+    """照某個順序一張一張做訂單，算每張「多花」幾點體力。
+
+    跟一張一張分開算不一樣的地方：
+      - 棋盤上的東西只能算給一張單，前面的單用掉了，後面的就沒有。
+      - 生產器點一下，主產物、副產物是一起掉的。為了前面的單點了 N 下，
+        順便掉出來的另一種東西（surplus）後面的單可以直接用，不用再花體力。
+    """
+
+    def __init__(self, stock, gens, src):
+        self.stock, self.gens, self.src = stock, gens, src
+        self.used = set()       # 已經算給前面訂單的棋子（現貨和低級品都算）
+        self.surplus = {}       # 鏈 -> 前面的單順便生出來、還沒人用的 1 級單位
+        self.t = 0.0            # 到目前為止花了幾點體力
+        self.value = 0.0
+        self.out = []           # [(訂單, 多花的體力或 None, 分到的現貨格子)]
+
+    def add(self, order):
+        got = []
+        for need in order.needs:                    # 等級剛好的現貨
+            k, rc = need.kind, None
+            if k:
+                for prc, chain, level, web in self.stock:
+                    if chain == k.chain and level == k.level and not web \
+                            and prc not in self.used:
+                        rc = prc
+                        break
+            if rc:
+                self.used.add(rc)
+            got.append(rc)
+        cost = self._cost(order, got)
+        if cost is not None:
+            self.t += cost
+            self.value += order.reward * GAMMA ** self.t
+        self.out.append((order, cost, got))
+
+    def _cost(self, order, got):
+        miss = {}                                   # 鏈 -> 還缺幾個 1 級單位
+        for need, have_rc in zip(order.needs, got):
+            if have_rc:
+                continue
+            k = need.kind
+            if k is None:
+                return None
+            want, have = wd.units(k.level), 0
+            for prc, chain, level, _ in self.stock:     # 等級高的排前面
+                if chain != k.chain or level >= k.level or prc in self.used:
+                    continue
+                if have + wd.units(level) <= want:
+                    have += wd.units(level)
+                    self.used.add(prc)
+                if have >= want:
+                    break
+            if want > have:
+                miss[k.chain] = miss.get(k.chain, 0) + want - have
+        for chain in miss:                          # 先用前面的單順便生出來的
+            take = min(miss[chain], self.surplus.get(chain, 0))
+            miss[chain] -= take
+            self.surplus[chain] = self.surplus.get(chain, 0) - take
+        taps = {}                                   # 生產器格子 -> 要點幾下
+        for chain, n in miss.items():
+            if n <= 0:
+                continue
+            if chain not in self.src:
+                self.src[chain] = best_generator(chain, self.gens)
+            src = self.src[chain]
+            if src is None:
+                return None
+            g = self.gens[src[0]]
+            r = wd.rate(g.chain, g.level, chain)
+            if r <= 0:
+                return None
+            taps[src[0]] = max(taps.get(src[0], 0.0), n / r)
+        for rc, n in taps.items():                  # 同一台順便掉出來、這張單用不完的
+            g = self.gens[rc]
+            for chain, _ in wd.PRODUCES.get(g.chain, []):
+                extra = n * wd.rate(g.chain, g.level, chain) - max(miss.get(chain, 0), 0)
+                if extra > 0:
+                    self.surplus[chain] = self.surplus.get(chain, 0) + extra
+        return sum(taps.values())
+
+
+def schedule(orders, items, gens):
+    """決定訂單的先後順序，讓同樣的體力換到最多家園幣。
+
+    回傳 (ranked, alloc, reserved)：
+      ranked：[(cp, 多花的體力, 訂單)]，照要做的順序排；做不出來的體力是 None、cp = 0
+      alloc：{id(訂單): [分到的現貨格子或 None, ...]}
+      reserved：所有被分走的現貨格子（不准拿去合成、用掉或放倉庫）
+
+    目標是 Σ 獎勵 × GAMMA^(交這張單時已經花掉的體力)：越早拿到的家園幣越值錢
+    （早交單，新的單也早來）。每張單的體力互不相干時，最佳解就是照 CP 值
+    （獎勵 ÷ 體力）由高到低做；但同一台生產器會順便掉別張單要的東西、棋盤上的
+    現貨也只能算一次，所以 5 張以內直接把每種順序都算一遍挑最好的。
+    """
+    orders = list(orders)
+    # 每個棋子的種類只查一次（查表要正規化名字，排列算很多遍會慢）
+    stock = sorted(((p.rc, p.kind.chain, p.kind.level, p.web) for p in items.values()),
+                   key=lambda t: -t[2])
+    gens = {p.rc: p.kind for p in gens if p.kind is not None and not p.web}
+    src = {}
+    best = None
+    if len(orders) <= PERM_MAX:
+        for perm in itertools.permutations(orders):
+            s = _Seq(stock, gens, src)
+            for o in perm:
+                s.add(o)
+            if best is None or s.value > best.value + 1e-9:
+                best = s
+    else:                                           # 太多張：每次挑「現在做最划算」的那張
+        best, left = _Seq(stock, gens, src), orders
+        while left:
+            pick, pick_cp = None, -1.0
+            for o in left:
+                trial = _Seq(stock, gens, src)
+                trial.used, trial.surplus = set(best.used), dict(best.surplus)
+                trial.add(o)
+                cost = trial.out[0][1]
+                cp = 0.0 if cost is None else o.reward / max(cost, 0.5)
+                if cp > pick_cp:
+                    pick, pick_cp = o, cp
+            best.add(pick)
+            left = [o for o in left if o is not pick]
+    ranked = [((0.0 if c is None else o.reward / max(c, 0.5)), c, o) for o, c, _ in best.out]
+    alloc = {id(o): got for o, _, got in best.out}
+    reserved = {rc for _, _, got in best.out for rc in got if rc}
+    return ranked, alloc, reserved
+
+
+def allocate(orders, items, gens=()):
+    """每張單分到哪些現貨：({id(訂單): [格子或 None, ...]}, 所有被分走的格子)。"""
+    _, alloc, reserved = schedule(orders, items, list(gens))
+    return alloc, reserved
 
 
 def _pairs(pieces, key):
@@ -165,7 +235,7 @@ def _target_order(a, b, wood):
 
 
 def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
-         reward_waiting=False, can_generate=True, selected=None):
+         reward_waiting=False, can_generate=True, selected=None, nomerge=()):
     """回傳下一個動作。
 
     pieces：{(r, c): Piece}，只放認得出名字的棋子（還沒認的先別放）
@@ -181,8 +251,8 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
         if o.done_at:
             return Act("tap", f"訂單 +{o.reward} 可以交了，按完成", at=o.done_at, order=o)
 
-    # 每張單已經湊齊的現貨先分好，分走的不准拿去合成、用掉或放倉庫
-    alloc, reserved = allocate(orders, items)
+    # 訂單的先後順序、每張單分到哪些現貨。分走的不准拿去合成、用掉或放倉庫
+    ranked, alloc, reserved = schedule(orders, items, gens)
 
     def mergeable(p):
         k = p.kind
@@ -208,8 +278,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
                 return Act("drag", f"解鎖：把 {q.name}({q.level}) 拖到蜘蛛網上的同款",
                            at=q.rc, to=p.rc)
 
-    # 4. 照 CP 值做單：還沒分到現貨的位置，從同一條鏈最接近的等級往上合
-    ranked = ranked_orders(orders, items, gens, alloc, reserved)
+    # 4. 照排好的順序做單：還沒分到現貨的位置，從同一條鏈最接近的等級往上合
     for cp, cost, o in ranked:
         for need, got in zip(o.needs, alloc[id(o)]):
             if got or not need.kind:
@@ -238,6 +307,13 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
                 if a and b:
                     return Act("drag", f"{chain} {lv} 級兩個合成一個", at=a.rc, to=b.rc)
 
+    # 5b. 省格子：表上查不到但名字等級一樣的兩個（一樣的東西一定能合，不用靠表）；
+    #     沒有訂單要的鏈，低等級的一樣的也隨手合
+    act = _unknown_pair(pieces, nomerge, wood) or \
+        _tidy_merge(items, orders, reserved, wood, TIDY_BELOW)
+    if act:
+        return act
+
     # 6. 獎勵區有東西、棋盤有空間就拿出來
     if reward_waiting and free > MIN_FREE:
         return Act("reward", "獎勵區有東西，拿到棋盤上")
@@ -256,6 +332,9 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
 
     # 9. 騰空間
     if free < MIN_FREE:
+        act = _tidy_merge(items, orders, reserved, wood, 99)   # 能合就先合，不佔倉庫
+        if act:
+            return act
         if not warehouse_full:
             victim = _store_candidate(items, orders, reserved)
             if victim:
@@ -322,6 +401,7 @@ def _merge_toward(items, k, reserved, wood):
 
 
 def _generator_for(order, got, gens):
+    gens = {p.rc: p.kind for p in gens if p.kind is not None and not p.web}
     for need, have in zip(order.needs, got):
         k = need.kind
         if not k or have:
@@ -329,6 +409,44 @@ def _generator_for(order, got, gens):
         src = best_generator(k.chain, gens)
         if src:
             return src[0]
+    return None
+
+
+def _unknown_pair(pieces, nomerge, wood):
+    """表上查不到、但名字和等級一樣的兩個棋子：拖在一起。nomerge 是試過合不起來的。"""
+    groups = {}
+    for p in pieces.values():
+        if p.kind is None and not p.gen and p.name and p.level:
+            groups.setdefault((wd.norm(p.name), p.level), []).append(p)
+    for key, same in groups.items():
+        if key in nomerge or len(same) < 2:
+            continue
+        a, b = _pick_pair(same, wood)
+        if a and b:
+            return Act("drag", f"{a.name}({a.level}) 兩個一樣的合起來（表上沒有這個名字）",
+                       at=a.rc, to=b.rc, detail={"unknown": key})
+    return None
+
+
+def _tidy_merge(items, orders, reserved, wood, below):
+    """沒有任何訂單要的鏈：低於 below 級、一樣的兩個合起來省格子。
+
+    訂單要的鏈不在這裡合（那邊只合到訂單要的等級，見 _merge_toward）。
+    """
+    wanted = {n.kind.chain for o in orders for n in o.needs if n.kind}
+    groups = {}
+    for p in items.values():
+        k = p.kind
+        if k.kind == "item" and k.chain not in wanted and not k.is_max \
+                and k.level < below and p.rc not in reserved:
+            groups.setdefault(p.key, []).append(p)
+    for key in sorted(groups, key=lambda k: -k[1]):
+        same = groups[key]
+        if len(same) >= 2:
+            a, b = _pick_pair(same, wood)
+            if a and b:
+                return Act("drag", f"{a.name}({a.level}) 兩個合成（沒有訂單要，省格子）",
+                           at=a.rc, to=b.rc)
     return None
 
 
