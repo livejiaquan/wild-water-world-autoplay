@@ -54,6 +54,7 @@ DRAG_FAILS_STOP = 2     # 連續幾次拖了沒合成就停下來通知
 UNKNOWN_STOP = 40       # 幾秒看不懂畫面就停
 IDLE_STOP = 60          # 同一個「沒事可做」持續幾秒就收工
 IDLE_BEFORE_DRAG = 1.0  # 拖曳會借走滑鼠：人剛動過滑鼠就先等一下
+NOEFFECT_STOP = 3       # 連續幾個動作畫面都沒變就停下來通知
 ENERGY_CAP = 200        # 體力上限（她的答案：200）
 ENERGY_MINUTES = 4      # 每 4 分鐘回 1 點
 HALT_WORDS = ("其他設備", "其他设备", "其他裝置", "重啟遊戲", "重启游戏", "重新登入")
@@ -110,12 +111,16 @@ class Bot:
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
         self.warehouse_full = False
         self.drag_fails = 0
+        self.noeffect = 0         # 連續幾個動作點了沒反應
+        self.stall = {}           # 訂單 key -> 東西都有了卻沒出現「完成」的次數
+        self.size = (0, 0)        # 截圖寬高（像素），點擊前檢查有沒有超出視窗
         self.stats = {"合成": 0, "生產": 0, "交單": 0, "認棋子": 0, "放倉庫": 0}
 
     # ------------------------------------------------------------ 看
     def look(self):
         img = grab(self.win)
         self.scale = img_scale(self.win, img)
+        self.size = (img.shape[1], img.shape[0])
         items = ocr(img)
         g = W.find_grid(img, items)
         self.fresh = g is not None
@@ -143,8 +148,15 @@ class Bot:
         return sum(1 for c in cells if c.kind == "empty")
 
     # ------------------------------------------------------------ 動
+    def inside(self, x, y):
+        w, h = self.size
+        return 0 <= x < w and 0 <= y < h
+
     def tap(self, x, y, why):
         self.log.line(f"點 ({x},{y})：{why}")
+        if not self.inside(x, y):
+            self.log.line(f"  ({x},{y}) 在遊戲視窗外面，不點")
+            return False
         blk = covered_by(self.win, x, y, self.scale)
         if blk:
             self.log.say(f"遊戲被 {blk[0]} 蓋住了，等它移開")
@@ -160,8 +172,18 @@ class Bot:
 
     def drag_to(self, p0, p1, why, slow=False):
         self.log.line(f"拖 {p0} → {p1}：{why}")
-        while running and user_idle() < IDLE_BEFORE_DRAG:
-            time.sleep(0.3)
+        if not (self.inside(*p0) and self.inside(*p1)):
+            self.log.line("  有一端在遊戲視窗外面，不拖")
+            return False
+        if user_idle() < IDLE_BEFORE_DRAG:
+            # 她正在用滑鼠：等她停手，但等的期間棋盤可能被她動過，
+            # 所以這次不拖，回主迴圈重新看畫面再決定
+            while running and user_idle() < IDLE_BEFORE_DRAG:
+                time.sleep(0.3)
+            self.log.line("  剛剛有人在用滑鼠，重新看畫面再決定")
+            return False
+        if not running:
+            return False
         for p in (p0, p1):
             blk = covered_by(self.win, p[0], p[1], self.scale)
             if blk:
@@ -214,24 +236,31 @@ class Bot:
         k = wd.lookup(name, lv)
         return bool(k and k.kind == "gen")
 
-    def gen_tap_safe(self, rc):
-        """現在點生產器 rc 會不會只是選取（而不是生產）。
+    def tap_safe(self, rc):
+        """現在點 rc 會不會只是選取。
 
-        選取狀態不確定時（例如這台 Mac 上看不到選取框、或上一次點擊沒生效），
-        下方資訊列又顯示某個生產器，就分不出是不是 rc 被選著。這時先點一個
-        已經認得的普通物品（普通物品點兩下也不會怎樣）把選取移走。
+        生產器、體力瓶、家園幣、箱子「已經選著再點一下」就會生產或用掉。
+        選取狀態確定、而且選著的是別格，就安全；不確定時讀下方資訊列：
+        沒選東西、或選著的是普通物品（普通物品點兩下也不會怎樣）都安全；
+        選著的是會被點掉的東西、又分不出是不是 rc，就先把選取移走。
         """
-        if self.selected is not None and self.selected != rc and self.sel_known:
+        if self.sel_known and self.selected != rc:
             return True
         info = self.info_now()
         if info.none:
             self.selected, self.sel_known = None, True
             return True
+        k = wd.lookup(info.name, info.level) if info.name else None
+        if k and k.kind == "item" and not info.producer:
+            return True                     # 選著的是普通物品
         mine = self.pieces.get(rc)
-        if info.name and not self._is_gen(info.name, info.level) and not info.producer:
+        if info.name and mine and \
+                (wd.norm(info.name), info.level) != (wd.norm(mine.name), mine.level):
             return True                     # 選著的是別的東西
-        if info.name and mine and (wd.norm(info.name), info.level) != (wd.norm(mine.name), mine.level):
-            return True                     # 選著的是別的生產器
+        return self._move_selection(rc)
+
+    def _move_selection(self, rc):
+        """把選取移到一個點了不會怎樣的地方：認得的普通物品，或空格。"""
         for prc, p in self.pieces.items():
             k = p.kind
             if prc != rc and k and k.kind == "item" and not p.web:
@@ -241,7 +270,14 @@ class Bot:
                     self.selected, self.sel_known = prc, True
                     return True
                 break
-        self.log.line(f"  {rc} 是生產器，但不確定它是不是已經選著，先不點")
+        empty = next((c.rc for c in self.cells.values() if c.kind == "empty"), None)
+        if empty:
+            self.tap(*self.grid.center(*empty), "點空格，取消選取")
+            time.sleep(SETTLE_TAP)
+            if self.info_now().none:
+                self.selected, self.sel_known = None, True
+                return True
+        self.log.line(f"  {rc} 點下去可能會生產或用掉東西，不確定它是不是已經選著，先不點")
         return False
 
     def identify(self, todo):
@@ -252,7 +288,7 @@ class Bot:
             if n >= TAPS_PER_LOOK or not running:
                 break
             if c.rc != self.selected:
-                if c.gen and not self.gen_tap_safe(c.rc):
+                if not self.tap_safe(c.rc):
                     continue
                 self.tap_cell(c.rc, "認棋子")
                 time.sleep(SETTLE_TAP)
@@ -309,9 +345,7 @@ class Bot:
                     if not any(f.name == pop.title and f.level == pop.level for f in found):
                         found.append(wd.Need(pop.title, pop.level, k))
                 if not self.close_popup(pop):
-                    if found:
-                        self.orders_seen[key] = found
-                    return None
+                    return None             # 沒讀完整，不記；下次重讀
             if found:
                 self.orders_seen[key] = found
                 o.needs = found
@@ -320,6 +354,22 @@ class Bot:
             else:
                 self.log.line(f"訂單 +{o.reward}：點了托盤沒跳圖鑑")
         return orders
+
+    def check_quantities(self, orders):
+        """點圖鑑只知道要什麼，不知道要幾個：同一張單上兩個一樣的東西會被當成一個。
+        東西看起來都有了，卻連續幾輪沒出現「完成」，就當成要兩個。"""
+        alloc, _ = P.allocate(orders, P.items_of(self.pieces))
+        for o in orders:
+            key = self.order_key(o)
+            if o.needs and not o.done_at and all(alloc[id(o)]):
+                self.stall[key] = self.stall.get(key, 0) + 1
+                if self.stall[key] == 3 and len(o.needs) == 1:
+                    n = o.needs[0]
+                    o.needs.append(wd.Need(n.name, n.level, n.kind))
+                    self.orders_seen[key] = list(o.needs)
+                    self.log.say(f"訂單 +{o.reward} 的 {n.name} 有了卻不能交，應該是要兩個")
+            else:
+                self.stall.pop(key, None)
 
     def close_popup(self, pop):
         """按 ✕ 關掉彈窗，回傳有沒有關掉。"""
@@ -330,32 +380,57 @@ class Bot:
         return W.read_popup(items, self.grid) is None
 
     # ------------------------------------------------------------ 執行
+    def progress(self, ok, what):
+        """記錄這個動作有沒有讓畫面變化。連續幾次都沒有就停下來（不要一直點）。"""
+        if ok:
+            self.noeffect = 0
+            return None
+        self.noeffect += 1
+        self.log.line(f"  {what}：畫面沒變（連續第 {self.noeffect} 次）")
+        if self.noeffect >= NOEFFECT_STOP:
+            return f"連續 {self.noeffect} 次{what}都沒反應，請看一下遊戲畫面"
+        return None
+
     def do(self, act):
         """執行一個動作並確認結果。回傳 None 繼續；字串 = 要停下來的原因。"""
         self.log.say(act.why)
         if act.kind == "tap" and act.detail.get("generate"):
             return self.generate(act.at)
         if act.kind == "tap":                       # 交單
-            self.tap(*act.at, act.why)
+            if not self.tap(*act.at, act.why):
+                return None
             time.sleep(1.2)
-            self.stats["交單"] += 1
-            self.orders_seen.clear()                # 訂單列會往前補，重讀
-            return None
+            img, items = self.look()
+            still = any(o.done_at and abs(o.done_at[0] - act.at[0]) < 0.6 * self.grid.cw
+                        for o in W.read_orders(img, items, self.grid))
+            if not still:
+                self.stats["交單"] += 1
+                self.orders_seen.clear()            # 訂單列會往前補，重讀
+                self.stall.clear()
+            return self.progress(not still, "按完成")
         if act.kind == "use":
             if not self.confirm(act.at):
                 return None
+            before = self.empties()
+            old = self.cells.get(act.at)
             self.tap_cell(act.at, act.why)
             time.sleep(SETTLE_DRAG)
+            img, cell = self._cell_after(act.at)
+            changed = cell.kind == "empty" or self.empties(img) < before or \
+                W.sig_dist(old.sig if old else None, cell.sig) >= SIG_SAME
             self.pieces.pop(act.at, None)
-            return None
+            return self.progress(changed, f"點{act.at}")
         if act.kind == "drag":
             return self.merge(act.at, act.to, act.why)
         if act.kind == "store":
             return self.store(act.at)
         if act.kind == "reward":
-            self.tap(*self.grid.at(*W.REWARD_BOX_AT), act.why)
+            before = self.empties()
+            if not self.tap(*self.grid.at(*W.REWARD_BOX_AT), act.why):
+                return None
             time.sleep(SETTLE_DRAG)
-            return None
+            img, _ = self.look()
+            return self.progress(self.fresh and self.empties(img) < before, "拿獎勵區")
         return None
 
     def confirm(self, rc):
@@ -366,8 +441,8 @@ class Bot:
         """
         p = self.pieces.get(rc)
         if self.selected != rc:
-            if p and p.gen and not self.gen_tap_safe(rc):
-                return False                # 不確定它是不是已經選著，點下去可能多生一個
+            if not self.tap_safe(rc):
+                return False                # 不確定它是不是已經選著，點下去可能就用掉了
             self.tap_cell(rc, "先選取")
             time.sleep(SETTLE_TAP)
         info = self.info_now(rc)
@@ -407,6 +482,7 @@ class Bot:
             self.sigs.pop(rc, None)
         if cell.kind == "empty":
             self.drag_fails = 0
+            self.noeffect = 0
             self.stats["合成"] += 1
             return None
         # 沒合成：可能根本沒拖動，或兩個其實不是同一種、交換了位置。
@@ -436,17 +512,24 @@ class Bot:
 
     def generate(self, rc):
         """點生產器出一個東西。沒選取的要先點一下選取（不花體力），再點才會生產。"""
-        before = self.empties()
         if not self.confirm(rc):
+            return None
+        img, _ = self.look()                        # 確認選取花了點時間，用新畫面再數一次空格
+        if not self.fresh:
+            return None
+        before = self.empties(img)
+        if before < P.MIN_FREE:
+            self.log.line(f"  只剩 {before} 格空，先不生產")
             return None
         self.tap_cell(rc, "生產")
         time.sleep(SETTLE_DRAG)
         img, items = self.look()
         if W.find_text(items, "棋盤已滿"):
             self.log.say("遊戲說棋盤已滿")
-            return None
+            return self.progress(False, "生產")
         if self.fresh and self.empties(img) < before:
             self.stats["生產"] += 1
+            self.noeffect = 0
             return None
         # 體力視窗長什麼樣子還沒看過，只認得有「體力」字樣的。
         # 畫面最上面的體力是圖示不是字，所以棋盤被蓋住又讀到「體力」幾乎就是它。
@@ -458,7 +541,8 @@ class Bot:
             return self.energy_popup(img, items)
         if not self.fresh:
             self.log.snapshot(img, "after_generate", items, note="點生產器後畫面被蓋住")
-        return None
+            return None
+        return self.progress(False, "生產")
 
     def energy_popup(self, img, items):
         """點生產器沒出東西、跳了視窗：有免費的就領，沒有就算體力用完。
@@ -658,6 +742,7 @@ def main(argv=None):
             orders = bot.probe_orders(img, items)
             if orders is None:
                 continue                        # 圖鑑沒關掉，回到上面處理彈窗
+            bot.check_quantities(orders)
             empties = [rc for rc, c in bot.cells.items() if c.kind == "empty"]
             wood = {rc for rc, c in bot.cells.items() if c.kind == "wood"}
             act = P.plan(bot.pieces, empties, wood, orders, bot.energy,

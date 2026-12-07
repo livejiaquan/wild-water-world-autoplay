@@ -438,7 +438,9 @@ def read_orders(img, items, grid):
             continue
         o = wd.Order(reward=int(m.group(1)), x=x)
         o.tray = tray_span(x, grid.cw)
-        o.slots = slot_guesses(o.tray, y, grid.cw)
+        # 訂單列捲到一半、托盤被視窗邊緣切掉的，不點（猜的位置可能在視窗外面）
+        if o.tray[0] >= 0 and o.tray[1] <= img.shape[1]:
+            o.slots = slot_guesses(o.tray, y, grid.cw)
         orders.append(o)
     # 「完成」按鈕歸給它正下方那張訂單
     for t, x, y, *_ in items:

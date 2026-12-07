@@ -59,23 +59,56 @@ def _neighbors(rc):
     return [(r + dr, c + dc) for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1))]
 
 
-def order_cost(order, pieces, gens, reserved=None):
+def items_of(pieces):
+    """認得名字、不是生產器的棋子。"""
+    return {rc: p for rc, p in pieces.items() if not p.gen and p.kind is not None}
+
+
+def allocate(orders, items):
+    """把棋盤上現成的（等級剛好、沒被蜘蛛網蓋住）分給訂單，家園幣多的單先拿。
+
+    同一張單要兩個一樣的東西也算得對（一個棋子只分給一個位置）。
+    回傳 ({id(訂單): [分到的格子或 None, ...]}, 所有被分走的格子)。
+    CP 估價、合成、生產都用這同一份分配，才不會這邊算有、那邊又拿去合。
+    """
+    taken, alloc = set(), {}
+    for o in sorted(orders, key=lambda o: -o.reward):
+        got = []
+        for need in o.needs:
+            k = need.kind
+            rc = None
+            if k:
+                for p in items.values():
+                    if p.rc not in taken and not p.web and p.key == (k.chain, k.level):
+                        rc = p.rc
+                        break
+            if rc:
+                taken.add(rc)
+            got.append(rc)
+        alloc[id(o)] = got
+    return alloc, taken
+
+
+def order_cost(order, items, gens, reserved=(), got=None):
     """這張單還要花幾點體力。做不出來回傳 None。
 
-    同一條鏈裡，棋盤上已有的低級品都算進去（一個 N 級 = 2^(N-1) 個 1 級）。
-    reserved：已經被別張單預定的格子，不重複計算。
+    已經分到現貨的位置不用花；缺的，同一條鏈裡沒被分走的低級品都算進去
+    （一個 N 級 = 2^(N-1) 個 1 級）。
     """
     total = 0.0
-    used = set(reserved or ())
-    for need in order.needs:
+    used = set(reserved)
+    got = got or [None] * len(order.needs)
+    for need, have_rc in zip(order.needs, got):
+        if have_rc:
+            continue
         k = need.kind
         if k is None:
             return None
         want = wd.units(k.level)
         have = 0
-        for p in sorted(pieces.values(), key=lambda p: -(p.level or 0)):
+        for p in sorted(items.values(), key=lambda p: -(p.level or 0)):
             pk = p.kind
-            if p.rc in used or pk is None or pk.chain != k.chain or pk.level > k.level:
+            if p.rc in used or pk.chain != k.chain or pk.level >= k.level:
                 continue
             if have + wd.units(pk.level) <= want:
                 have += wd.units(pk.level)
@@ -105,11 +138,11 @@ def best_generator(chain, gens):
     return (best[2], best[0]) if best else None
 
 
-def ranked_orders(orders, pieces, gens):
+def ranked_orders(orders, items, gens, alloc, reserved):
     """依 CP 值排序：(cp, cost, order)。做不出來的排最後、cp = 0。"""
     out = []
     for o in orders:
-        cost = order_cost(o, pieces, gens)
+        cost = order_cost(o, items, gens, reserved, alloc.get(id(o)))
         if cost is None:
             out.append((0.0, None, o))
         else:
@@ -139,7 +172,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
     orders：訂單，needs 已經點過圖鑑、知道名字和等級
     """
     free = len(empties)
-    items = {rc: p for rc, p in pieces.items() if not p.gen and p.kind is not None}
+    items = items_of(pieces)
     gens = [p for p in pieces.values() if p.gen and p.kind is not None]
 
     # 1. 能交的單：訂單列會出現「完成」
@@ -147,17 +180,8 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
         if o.done_at:
             return Act("tap", f"訂單 +{o.reward} 可以交了，按完成", at=o.done_at, order=o)
 
-    # 保留：每張單已經湊齊的那一個，不准拿去合成
-    reserved = set()
-    for o in orders:
-        for need in o.needs:
-            k = need.kind
-            if not k:
-                continue
-            for p in items.values():
-                if p.key == (k.chain, k.level) and p.rc not in reserved:
-                    reserved.add(p.rc)
-                    break
+    # 每張單已經湊齊的現貨先分好，分走的不准拿去合成、用掉或放倉庫
+    alloc, reserved = allocate(orders, items)
 
     def mergeable(p):
         k = p.kind
@@ -166,13 +190,15 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
     # 2. 家園幣合到 5 級就收；終極體力瓶體力低才用
     for p in items.values():
         k = p.kind
-        if k.chain == "家園幣" and k.is_max and p.movable:
+        if not p.movable or p.rc in reserved:
+            continue
+        if k.chain == "家園幣" and k.is_max:
             return Act("use", "一堆家園幣，點兩下收進帳", at=p.rc)
-        if k.chain == "體力瓶" and k.is_max and p.movable and energy is not None \
+        if k.chain == "體力瓶" and k.is_max and energy is not None \
                 and energy < BOTTLE_USE_BELOW:
             return Act("use", f"體力剩 {energy}，用終極體力瓶", at=p.rc)
 
-    # 3. 解鎖：蜘蛛網底下的棋子，有一樣的就拖上去
+    # 3. 解鎖：蜘蛛網底下的棋子，有一樣的就拖上去（她說解鎖優先，就算訂單沒要這一級）
     for p in items.values():
         if not p.web or not mergeable(p):
             continue
@@ -181,16 +207,13 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
                 return Act("drag", f"解鎖：把 {q.name}({q.level}) 拖到蜘蛛網上的同款",
                            at=q.rc, to=p.rc)
 
-    # 4. 照 CP 值做單：缺的東西，從同一條鏈最接近的等級往上合
-    ranked = ranked_orders(orders, items, gens)
+    # 4. 照 CP 值做單：還沒分到現貨的位置，從同一條鏈最接近的等級往上合
+    ranked = ranked_orders(orders, items, gens, alloc, reserved)
     for cp, cost, o in ranked:
-        for need in o.needs:
-            k = need.kind
-            if not k:
+        for need, got in zip(o.needs, alloc[id(o)]):
+            if got or not need.kind:
                 continue
-            if any(p.key == (k.chain, k.level) for p in items.values()):
-                continue                              # 已經有了
-            act = _merge_toward(items, k, reserved, wood)
+            act = _merge_toward(items, need.kind, reserved, wood)
             if act:
                 act.order = o
                 return act
@@ -198,7 +221,8 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
     # 5. 家園幣、體力瓶往 5 級合
     for chain in ("家園幣", "體力瓶"):
         for lv in range(1, 5):
-            same = [p for p in items.values() if p.kind.chain == chain and p.kind.level == lv]
+            same = [p for p in items.values() if p.kind.chain == chain and p.kind.level == lv
+                    and p.rc not in reserved]
             mov = [p for p in same if p.movable]
             if len(same) >= 2 and mov:
                 a, b = _pick_pair(same, wood)
@@ -212,7 +236,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
     # 7. 體力箱、存錢筒、寶箱：不花體力，點了出東西
     if free > MIN_FREE:
         for p in items.values():
-            if p.kind.kind == "box" and p.movable:
+            if p.kind.kind == "box" and p.movable and p.rc not in reserved:
                 return Act("use", f"點{p.name}拿東西（不花體力）", at=p.rc)
 
     # 8. 生產：CP 最高、還缺東西的單
@@ -220,7 +244,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
         for cp, cost, o in ranked:
             if cost is None or cost <= 0:
                 continue
-            src = _generator_for(o, items, gens)
+            src = _generator_for(o, alloc[id(o)], gens)
             if src is None:
                 continue
             if free < MIN_FREE:
@@ -280,10 +304,10 @@ def _merge_toward(items, k, reserved, wood):
     return None
 
 
-def _generator_for(order, items, gens):
-    for need in order.needs:
+def _generator_for(order, got, gens):
+    for need, have in zip(order.needs, got):
         k = need.kind
-        if not k or any(p.key == (k.chain, k.level) for p in items.values()):
+        if not k or have:
             continue
         src = best_generator(k.chain, gens)
         if src:

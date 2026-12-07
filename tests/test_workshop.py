@@ -220,6 +220,19 @@ ps = board(GEN, pc((0, 0), "魚", 1))
 a = P.plan(ps, free_of(ps), set(), [dear, cheap], 50)
 check("照 CP 值先做划算的單", a.order is cheap, True)
 
+ps = board(GEN, pc((0, 0), "魚", 1), pc((0, 1), "魚", 1))
+a = P.plan(ps, free_of(ps), set(), [order(40, ("魚", 1)), order(30, ("生魚片", 2))], 50)
+check("一條魚分給要魚的單，另一張單不能再拿它合：改去生產",
+      (a.kind, a.detail.get("generate")), ("tap", True))
+
+ps = board(GEN, pc((0, 0), "生魚片", 2, web=True), pc((0, 1), "魚", 1))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2))], 50)
+check("蜘蛛網底下的生魚片不算現貨（不能交）：繼續做", (a.kind, a.detail.get("generate")), ("tap", True))
+
+ps = board(GEN, pc((0, 0), "生魚片", 2), pc((0, 1), "魚", 1), pc((0, 2), "魚", 1))
+a = P.plan(ps, free_of(ps), set(), [order(30, ("生魚片", 2), ("生魚片", 2))], 50)
+check("要兩個生魚片、有一個：再合一個", (a.kind, {a.at, a.to}), ("drag", {(0, 1), (0, 2)}))
+
 ps = board(GEN, pc((0, 0), "寶箱", 1))
 a = P.plan(ps, free_of(ps), set(), [], 50)
 check("寶箱：有空間就點（不花體力）", (a.kind, a.at), ("use", (0, 0)))
@@ -284,6 +297,8 @@ class FakeGame:
         self.halt = halt
         self.close_at = W.POPUP_CLOSE   # 遊戲裡 ✕ 真正的位置（測試會故意改掉程式以為的位置）
         self.dead_cells = set()     # 點了沒反應的格子
+        self.empty_keeps_sel = False
+        self.dead_done = False      # True：按「完成」沒反應  # True：點空格不會取消選取（實機還沒確認是哪一種）
         self.hide_sel = False       # True：整張畫面上看不到選取框（換台 Mac 偵測失敗）
         self.dead_taps = False      # True：點棋子沒反應（像點到蜘蛛網），選取不會變
         self.events, self.bad = [], []
@@ -296,7 +311,7 @@ class FakeGame:
 
     def done(self, o):
         have = [v for rc, v in self.board.items() if rc not in self.webs]
-        return all(need in have for need in o[1])
+        return all(have.count(need) >= o[1].count(need) for need in o[1])
 
     def items(self):
         g, out = self.g, []
@@ -387,6 +402,8 @@ class FakeGame:
             ox, oy = self.order_pos(i)
             if self.done(o) and abs(x - (ox - 0.9 * g.cw)) < 0.5 * g.cw \
                     and abs(y - g.at(0, -1.0)[1]) < 0.3 * g.cw:
+                if self.dead_done:
+                    return
                 for need in o[1]:
                     rc = next(rc for rc, v in self.board.items() if v == need and rc not in self.webs)
                     del self.board[rc]
@@ -409,7 +426,8 @@ class FakeGame:
         if self.dead_taps or rc in self.dead_cells:
             return
         if rc is None or rc not in self.board:
-            self.selected = rc
+            if not self.empty_keeps_sel:
+                self.selected = rc
             return
         n, lv = self.board[rc]
         k = wd.lookup(n, lv)
@@ -620,16 +638,41 @@ log = run(game, "--no-generate")
 check("K：選取框看不到也沒有誤生產", (game.energy, "produce" in game.events), (10, False))
 check("K：魚桶還是有認出來", "(4, 3) = 魚桶" in log, True)
 
-# L. 同上，而且唯一的普通棋子在蜘蛛網下、點了沒反應：資訊列還顯示魚桶，分不出是不是它被選著
-#    → 不點魚桶（點下去可能就生產了），沒事做就收工
+# L. 同上，而且唯一的普通棋子在蜘蛛網下、點了沒反應，點空格也不會取消選取：
+#    資訊列一直顯示魚桶，分不出是不是它被選著 → 不點魚桶（點下去可能就生產了），沒事做就收工
 game = FakeGame({(0, 0): ("魚", 1), (4, 3): ("魚桶", 4)},
                 [(30, [("生魚片", 2)])], energy=10, selected=(4, 3), webs={(0, 0)})
 game.hide_sel = True
 game.dead_cells = {(0, 0)}
+game.empty_keeps_sel = True
 log = run(game)
 check("L：分不出選取狀態就不點生產器", (game.energy, "produce" in game.events), (10, False))
 check("L：有寫原因", "先不點" in log, True)
 check("L：沒有卡在無限迴圈（有收工）", "結束：" in log, True)
+
+# M. 同 L，但點空格會取消選取：先點空格確定沒選東西，再認魚桶，之後才正常生產
+game = FakeGame({(0, 0): ("魚", 1), (4, 3): ("魚桶", 4)},
+                [(30, [("生魚片", 2)])], energy=10, selected=(4, 3), webs={(0, 0)})
+game.hide_sel = True
+game.dead_cells = {(0, 0)}
+log = run(game, "--max-actions", "2")
+check("M：先點空格取消選取", "點空格，取消選取" in log, True)
+check("M：認出魚桶之後才生產", 0 <= log.find("(4, 3) = 魚桶") < log.find("點 魚桶 生產"), True)
+check("M：每點一次生產只出一個", 10 - game.energy, game.events.count("produce"))
+
+# N. 交單按了沒反應：不會一直按、也不會亂算交單數
+game = FakeGame({(0, 0): ("生魚片", 2), (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])])
+game.dead_done = True
+log = run(game)
+check("N：按完成連續沒反應就停", "沒反應" in reason(log), True)
+check("N：沒有算成交單", "交單×0" in log, True)
+
+# O. 同一張單要兩個生魚片（圖鑑只會說要生魚片）：有一個卻不能交，就改成做兩個
+game = FakeGame({(0, 0): ("魚", 1), (0, 1): ("魚", 1), (1, 0): ("魚", 1), (1, 1): ("魚", 1),
+                 (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2), ("生魚片", 2)])], energy=0)
+log = run(game, "--no-generate")
+check("O：發現要兩個", "應該是要兩個" in log, True)
+check("O：做了兩個生魚片交出去", "deliver+30" in game.events, True)
 
 print()
 if fails:
