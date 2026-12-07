@@ -28,6 +28,9 @@ ORDER_BAND = (-1.75, -0.55)         # 訂單列：+N 獎勵到托盤底
 REWARD_BOX_AT = (0.02, -1.30)       # 訂單列最左邊的獎勵區箱子
 ENERGY_BAND = (-3.4, -2.7)          # 最上面一排：體力、家園幣、鑽石
 POPUP_CLOSE = (7.05, -1.45)         # 圖鑑／倉庫彈窗右上角的 ✕
+ORDER_OCR = (-0.5, -1.9, 7.5, -0.4)  # 訂單列裁下來另外讀字的範圍
+BUTTON_OCR = (-0.6, 9.85, 7.6, 11.0)  # 最下面一排按鈕（倉庫、家園），位置自檢用
+OCR_CW = 90.0                       # 裁下來的區域縮放到格子 90 像素寬再讀字
 
 
 @dataclass
@@ -172,6 +175,113 @@ def find_grid(img, items=None):
         wy = cy0 + 0.2375 * (wc / 0.56)
     y0 = ph_y + round((wy - ph_y) / ch) * ch
     return Grid(float(x0), float(y0), float(cw), float(ch))
+
+
+# ---------------------------------------------------------------- 局部讀字
+def crop_ocr(img, grid, box, ocr_fn, target_cw=OCR_CW):
+    """把 box（格子單位）裁下來、縮放到格子 target_cw 像素寬再讀字，座標換回整張圖。
+
+    整張圖一起讀時，訂單上的小字「+32」常被漏掉或讀成別的（錄影 13 張只對 10 張）；
+    裁下來放大到固定大小再讀，不管視窗多大都是同樣的字級。
+    """
+    xa, ya, xb, yb = grid.box(*box)
+    xa, ya = max(xa, 0), max(ya, 0)
+    xb, yb = min(xb, img.shape[1]), min(yb, img.shape[0])
+    if xb - xa < 4 or yb - ya < 4:
+        return []
+    crop = img[ya:yb, xa:xb]
+    f = target_cw / grid.cw
+    if abs(f - 1) > 0.05:
+        crop = cv2.resize(crop, None, fx=f, fy=f,
+                          interpolation=cv2.INTER_CUBIC if f > 1 else cv2.INTER_AREA)
+    else:
+        f = 1.0
+    return [(t, int(round(xa + x / f)), int(round(ya + y / f)), c) for t, x, y, c in ocr_fn(crop)]
+
+
+def with_crop_ocr(img, items, grid, ocr_fn):
+    """訂單列：整張讀到的字換成裁切放大後讀的（兩份都留會多出讀錯的假訂單）。
+    按鈕列：兩份都留（「倉庫」兩個字單獨裁下來讀，有時反而讀成「倉庄」）。"""
+    xa, ya, xb, yb = grid.box(*ORDER_OCR)
+    out = [it for it in items if not (xa <= it[1] < xb and ya <= it[2] < yb)]
+    out += crop_ocr(img, grid, ORDER_OCR, ocr_fn)
+    out += crop_ocr(img, grid, BUTTON_OCR, ocr_fn)
+    return out
+
+
+# ---------------------------------------------------------------- 位置自檢
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    value: str
+    want: str
+
+    def __str__(self):
+        return f"{'PASS' if self.ok else 'FAIL'}  {self.name}：{self.value}（應該是 {self.want}）"
+
+
+BAND_MAX = 0.35     # 位置對的 13 張：上 ≤0.16、下 ≤0.13、左 ≤0.18、右 0.21–0.26；錯一格 ≥0.40
+
+
+def check_geometry(img, items, grid):
+    """找到的棋盤位置對不對：用幾個彼此獨立的地標交叉檢查。
+
+    find_grid 只靠藍色格線和「倉庫」字，格線是等距的，整個錯一列或一欄
+    也一樣對得上，所以要另外看：
+      * 格子大小跟畫面寬的比例（錄影 0.1219–0.1225；find_grid 本來就只找 ±10%）
+      * 「倉庫」「家園」兩顆按鈕的字落在預期的格子座標
+      * 上面訂單的「+N」高度：跟倉庫無關的另一個錨點。一定要讀得到，
+        因為棋盤下面多出空白（倉庫往下移）時，只有它抓得到「整個往下錯兩列」
+      * 棋盤外圍半格寬的一圈不該是棋盤藍（錯一列或一欄時會有 0.35 以上）
+    items 要先用 with_crop_ocr 把訂單列和按鈕列放大重讀（小視窗時整張讀會漏字）。
+    回傳 [Check]，全部 ok 才可以點。
+    """
+    out = []
+    cx0, cy0, cx1, cy1 = content_rect(img)
+    r = grid.cw / max(cx1 - cx0, 1)
+    out.append(Check("格寬 ÷ 遊戲畫面寬", 0.110 <= r <= 0.136, f"{r:.4f}", "0.110–0.136"))
+    a = grid.ch / grid.cw
+    out.append(Check("格子高 ÷ 寬", 0.96 <= a <= 1.04, f"{a:.3f}", "0.96–1.04"))
+
+    def units(x, y):
+        return (x - grid.x0) / grid.cw, (y - grid.y0) / grid.cw
+
+    # 只要有其中一個字就算（兩個字的按鈕常被讀成「倉庄」「家囧」），
+    # 但只看預期位置 1.5 格內的，免得資訊列說明裡的「家園幣」被當成家園鈕
+    for word, chars, (eu, ev), need in (("倉庫", "倉仓庫库", WAREHOUSE_AT, True),
+                                        ("家園", "家園园圆", HOME_AT, False)):
+        hits = [units(x, y) for t, x, y, *_ in items if any(ch in t for ch in chars)]
+        hits = [(u, v) for u, v in hits if abs(u - eu) <= 1.5 and abs(v - ev) <= 1.5]
+        if hits:
+            u, v = min(hits, key=lambda p: abs(p[0] - eu) + abs(p[1] - ev))
+            ok = abs(u - eu) <= 0.3 and abs(v - ev) <= 0.3
+            out.append(Check(f"「{word}」位置（格）", ok, f"({u:.2f}, {v:.2f})",
+                             f"({eu:.2f}, {ev:.2f}) ±0.3"))
+        elif need:
+            out.append(Check(f"「{word}」位置（格）", False, "沒讀到", "要讀得到"))
+    vs = [units(x, y)[1] for t, x, y, *_ in items
+          if REWARD_RE.match(t.strip()) and grid.y0 - 3 * grid.cw < y < grid.y0]
+    if vs:
+        ok = all(-1.85 <= v <= -1.25 for v in vs)
+        out.append(Check("訂單「+N」高度（格）", ok, ", ".join(f"{v:.2f}" for v in vs),
+                         "−1.85 到 −1.25"))
+    else:
+        out.append(Check("訂單「+N」高度（格）", False, "棋盤上方三格內沒讀到", "要讀得到"))
+    mask, _ = board_blue(img)
+    h, w = mask.shape
+    bottom = grid.ch * ROWS / grid.cw
+    for side, box in (("上", (0, -0.5, 7, 0)), ("下", (0, bottom, 7, bottom + 0.5)),
+                      ("左", (-0.5, 0, 0, bottom)), ("右", (7, 0, 7.5, bottom))):
+        xa, ya, xb, yb = grid.box(*box)
+        xa, ya, xb, yb = max(xa, 0), max(ya, 0), min(xb, w), min(yb, h)
+        if xb - xa < 2 or yb - ya < 2:
+            out.append(Check(f"棋盤{side}外圍", False, "超出畫面", "在畫面內"))
+            continue
+        frac = float(mask[ya:yb, xa:xb].mean())
+        out.append(Check(f"棋盤{side}外圍的棋盤藍比例", frac <= BAND_MAX, f"{frac:.2f}",
+                         f"≤ {BAND_MAX:.2f}"))
+    return out
 
 
 # ---------------------------------------------------------------- 格子內容

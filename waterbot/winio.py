@@ -224,3 +224,40 @@ def drag(win, p0, p1, scale=1.0, steps=14, duration=0.35, hold=0.08,
         except Exception:   # noqa: BLE001
             pass
     return (int(ax), int(ay)), (int(bx), int(by))
+
+
+def screens():
+    """每個螢幕的可用範圍（扣掉選單列和 Dock），全域座標、單位是點。
+
+    回傳 [(left, top, width, height, 縮放倍數)]。NSScreen 的座標原點在主螢幕
+    左下角、y 往上；CGEvent 的原點在左上角、y 往下，這裡換成後者。
+    """
+    import AppKit
+    out = []
+    lst = AppKit.NSScreen.screens() or []
+    if not lst:
+        return out
+    main_h = lst[0].frame().size.height
+    for s in lst:
+        vf = s.visibleFrame()
+        out.append((vf.origin.x, main_h - (vf.origin.y + vf.size.height),
+                    vf.size.width, vf.size.height, float(s.backingScaleFactor())))
+    return out
+
+
+def on_screen(gx, gy, margin=0.0):
+    """全域座標 (gx, gy) 在不在某個螢幕的可用範圍內，離邊緣至少 margin 點。
+
+    視窗下緣超出螢幕或被 Dock 蓋住時，點擊會落到 Dock 或別的地方。
+    """
+    sc = screens()
+    if not sc:
+        return True                          # 讀不到螢幕資訊就不擋（交給遮擋檢查）
+    return any(l + margin <= gx <= l + w - margin and t + margin <= gy <= t + h - margin
+               for l, t, w, h, _ in sc)
+
+
+def mouse_down():
+    """使用者現在有沒有按著滑鼠左鍵（觸控板按下也算）。"""
+    return bool(Quartz.CGEventSourceButtonState(
+        Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGMouseButtonLeft))

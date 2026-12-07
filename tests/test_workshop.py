@@ -23,6 +23,8 @@ import workshop as W            # noqa: E402
 import workshop_bot as B        # noqa: E402
 import workshop_data as wd      # noqa: E402
 import workshop_plan as P       # noqa: E402
+import workshop_report as R     # noqa: E402
+import zipfile                  # noqa: E402
 from ocr import ocr             # noqa: E402
 
 FIX = os.path.join(HERE, "fixtures", "workshop")
@@ -136,6 +138,116 @@ img2, _ = load("after_deliver")
 cells2 = {c.rc: c for c in W.read_cells(img2, grid_of("after_deliver"))}
 drift = max(W.sig_dist(cells[a].sig, cells2[a].sig) for a in fish)
 check(f"同一條魚隔幾秒（在跳動）還是認得出來（最大 {drift:.2f}）", drift < B.SIG_SAME, True)
+
+# 訂單列裁下來放大再讀：整張讀時 +32 會漏掉或讀成 +322
+ORDERS_TRUE = {"after_deliver": [32, 38], "after_produce": [32, 38], "fish_selected": [32, 38],
+               "gen_selected": [32, 38], "idle": [32, 38], "merged_l2": [32, 38],
+               "reward_box": [32, 38], "board_busy": [38, 18, 34],
+               "board_full_toast": [38, 18, 34], "cloth_l3": [38, 18, 34],
+               "chest_selected": [32, 38, 12], "piggy_selected": [32, 38, 12],
+               "order_done": [18, 32]}
+crop_items = {}
+for n in BOARDS:
+    img, items = load(n)
+    crop_items[n] = W.with_crop_ocr(img, items, grid_of(n), ocr)
+got = [n for n in BOARDS
+       if [o.reward for o in W.read_orders(load(n)[0], crop_items[n], grid_of(n))] == ORDERS_TRUE[n]]
+check("訂單獎勵 13 張全部讀對（裁切放大後）", len(got), 13)
+
+# 位置自檢：13 張正確的位置都通過；故意錯一格、兩格的都擋下來
+passed = [n for n in BOARDS
+          if all(c.ok for c in W.check_geometry(load(n)[0], crop_items[n], grid_of(n)))]
+check("位置自檢：正確位置 13 張都通過", len(passed), 13)
+caught = 0
+shifts = [(1, 0), (-1, 0), (0, 1), (0, -1), (0, 2), (0, -2)]
+for n in BOARDS:
+    img, items = load(n)
+    g = grid_of(n)
+    for du, dv in shifts:
+        bad = W.Grid(g.x0 + du * g.cw, g.y0 + dv * g.ch, g.cw, g.ch)
+        chk = W.check_geometry(img, W.with_crop_ocr(img, items, bad, ocr), bad)
+        caught += not all(c.ok for c in chk)
+check(f"位置自檢：錯一格、兩格的 {len(BOARDS) * len(shifts)} 種都擋下來", caught,
+      len(BOARDS) * len(shifts))
+img, items = load("idle")
+g = grid_of("idle")
+edge = items + [("+40", 5, g.at(0, -1.5)[1], 1.0)]     # 被視窗左邊切掉一半的訂單
+check("標註圖：托盤被切掉的訂單不會讓程式當掉", B.annotate(img, edge, g).shape, img.shape)
+
+# 絕對不點的地方
+g = grid_of("idle")
+zone = {
+    "刪除鈕": B.forbidden(g, *g.at(5.9, 9.75)),
+    "家園鈕": B.forbidden(g, *g.at(*W.HOME_AT)),
+    "鑽石列": B.forbidden(g, *g.at(5.0, -3.0)),
+    "資訊列中間": B.forbidden(g, *g.at(3.0, 9.8)),
+    "棋盤左邊外面": B.forbidden(g, *g.at(-1.0, 4.0)),
+    "倉庫（不是放倉庫）": B.forbidden(g, *g.at(0.08, 9.98)),
+}
+check("刪除、家園、鑽石列、資訊列、棋盤外、倉庫（非放倉庫）都不能點",
+      all(zone.values()), True)
+ok_pts = [g.center(0, 0), g.center(8, 6), g.at(*W.POPUP_CLOSE), g.at(*W.REWARD_BOX_AT),
+          g.at(2.0, -0.7), g.at(6.8, -1.0)]
+check("棋盤、訂單、彈窗 ✕、獎勵區都可以點",
+      [B.forbidden(g, *p) for p in ok_pts], [None] * len(ok_pts))
+check("放倉庫的時候倉庫可以拖", B.forbidden(g, *g.at(0.08, 9.98), allow_store=True), None)
+v0 = W.Grid(112.0, 234.0, 69.0, 70.0)
+check("棋盤位置比對：差幾像素算同一個", B.same_grid(W.Grid(114.0, 236.0, 69.2, 70.1), v0), True)
+check("棋盤位置比對：格子變高（左上角、格寬都一樣）也抓得到",
+      B.same_grid(W.Grid(112.0, 234.0, 69.0, 78.0), v0), False)
+
+
+class _Log:
+    def line(self, *a, **k):
+        pass
+
+    say = line
+
+
+_bot = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
+_bot.grid, _bot.prev_sel = W.Grid(112.0, 234.0, 69.0, 69.0), (0, 0)
+_rc = W.read_cells
+W.read_cells = lambda img, grid: [W.Cell(2, 2, "piece", sel=True)]
+for _ in range(3):
+    _bot.where_selected(None, (5, 5), tapped=False)
+W.read_cells = _rc
+check("沒有點、只是讀，選取框在別格不算點錯格", (_bot.mismatch, _bot.selected), (0, (2, 2)))
+
+# 回報：照種類分資料夾、限制張數、打包成 zip
+rtmp = tempfile.mkdtemp()
+logp = os.path.join(rtmp, "run.log")
+with open(logp, "w", encoding="utf-8") as f:
+    f.write("上一次執行的紀錄\n")
+t = [0.0]
+rep_ = R.Report(rtmp, logp, clock=lambda: t[0])
+with open(logp, "a", encoding="utf-8") as f:
+    f.write("這次：點 (1,2) 沒反應\n")
+blank = np.zeros((40, 30, 3), np.uint8)
+saved = []
+for i in range(14):
+    t[0] = i * 10.0
+    saved.append(rep_.add("drag_fail", blank, [("倉庫", 3, 30, 1.0)], note=f"第 {i} 次"))
+t[0] = 140.5
+check("同一種太密（隔不到 5 秒）就不存", rep_.add("drag_fail", blank), None)
+check("同一種最多存 10 張", sum(1 for p in saved if p), R.PER_KIND)
+check("前 3 張存 PNG、之後存 JPEG", [os.path.splitext(p)[1] for p in saved[2:4]], [".png", ".jpg"])
+rep_.add("mismatch", blank, note="點 (0,2) 選到 (0,3)")
+R_PACK, R_REVEAL = R.PACK_DIR, R.REVEAL
+R.PACK_DIR, R.REVEAL = os.path.join(rtmp, "Desktop"), False
+zpath = rep_.finish("測試", {"合成": 3})
+R.PACK_DIR, R.REVEAL = R_PACK, R_REVEAL
+with zipfile.ZipFile(zpath) as z:
+    names = z.namelist()
+    summary = z.read([n for n in names if n.endswith("摘要.txt")][0]).decode("utf-8")
+    runlog = z.read([n for n in names if n.endswith("/run.log")][0]).decode("utf-8")
+check("zip 照種類分資料夾", sorted({n.split("/")[1] for n in names if n.count("/") == 2}),
+      ["4_點的位置對不上", "5_拖了沒合成"])
+check("每張截圖都附說明檔", sum(n.endswith(".txt") for n in names if "_拖了沒合成/" in n), 10)
+check("摘要寫了停下來的原因和每種幾張", ("測試" in summary, "5_拖了沒合成：10 張" in summary),
+      (True, True))
+check("附上的 run.log 只有這次的", ("這次" in runlog, "上一次" in runlog), (True, False))
+check("沒出問題又不是自檢就不打包", R.Report(rtmp, logp).finish("正常結束", {}), None)
+shutil.rmtree(rtmp, ignore_errors=True)
 
 
 # ====================================================================== 二、規劃規則
@@ -304,6 +416,24 @@ class FakeGame:
         self.events, self.bad = [], []
         self.drags = self.taps = 0
         self.notes = []
+        # 換台 Mac 會遇到的狀況
+        self.window = {"x": 0, "y": 0, "w": 720, "h": 1000, "pid": 1, "wid": 7,
+                       "owner": "瘋狂水世界", "title": ""}
+        self.gone = False           # True：視窗不見了（縮小、切到別的桌面）
+        self.move_after = None      # 第幾次查視窗位置時，視窗被拖走
+        self.win_calls = 0
+        self.geom_fail = False      # True：棋盤位置自檢一直不過
+        self.tap_shift = 0          # 點下去實際落在右邊幾格（座標換算錯了）
+        self.covered = None         # 蓋在遊戲上面的視窗
+        self.offscreen = False      # 要點的地方在螢幕外
+        self.mouse_busy = 0         # 前幾次檢查時有人按著滑鼠
+        self.packed = {}            # 收工時打包的 zip：檔名 -> 裡面的檔案
+        self.packed_log = ""        # zip 裡附的 run.log
+        self.no_window = False      # True：一開始就找不到遊戲視窗
+        self.grab_fail = False      # True：截圖失敗（例如沒給螢幕錄影權限）
+        self.shift_after = None     # 點了幾下之後，棋盤整個往右錯一格（版面變了）
+        self.shift_seen = None      # 程式第一次看到錯位棋盤時，已經點了幾下
+        self.cover_on_popup = False  # True：圖鑑一打開，遊戲就被別的視窗蓋住
 
     # ---- 畫面
     def order_pos(self, i):
@@ -352,7 +482,37 @@ class FakeGame:
         return self.items()
 
     def find_grid(self, img, items=None):
-        return None if self.popup else self.g
+        if self.popup:
+            return None
+        if self.shift_after is not None and self.taps >= self.shift_after:
+            if self.shift_seen is None:
+                self.shift_seen = self.taps
+            return W.Grid(self.g.x0 + self.g.cw, self.g.y0, self.g.cw, self.g.ch)
+        return self.g
+
+    def grab(self, win):
+        if self.grab_fail:
+            raise RuntimeError("截圖失敗：視窗可能被最小化，或沒給螢幕錄影權限")
+        return self.img
+
+    def crop_ocr(self, img, grid, box, fn, target_cw=90.0):
+        return self.info_items() if box == W.INFO_BAR else []
+
+    def check_geometry(self, img, items, grid):
+        bad = self.geom_fail or grid != self.g
+        return [W.Check("假的自檢", False, "錯", "對")] if bad else []
+
+    def windows(self, owner_substr=None, min_size=200):
+        self.win_calls += 1
+        if self.move_after is not None and self.win_calls >= self.move_after:
+            self.window["x"] = 50           # 視窗被拖走了（之後一直停在新位置）
+        return [] if self.gone else [dict(self.window)]
+
+    def mouse(self):
+        if self.mouse_busy > 0:
+            self.mouse_busy -= 1
+            return True
+        return False
 
     def read_cells(self, img, grid):
         out = []
@@ -380,6 +540,7 @@ class FakeGame:
     def click(self, win, x, y, scale=1.0):
         self.taps += 1
         g = self.g
+        x += int(self.tap_shift * g.cw)
         if self.near(x, y, *W.HOME_AT) or (self.near(x, y, 3.5, 6.0) and self.popup == "energy"):
             self.bad.append(("點到不該點的", x, y))
             return
@@ -421,6 +582,8 @@ class FakeGame:
                     (0 if f < 0.47 else 1 if f > 0.52 else None)
                 if hit is not None:
                     self.popup = o[1][hit]
+                    if self.cover_on_popup:
+                        self.covered = ["Safari/文件"]
                 return
         rc = g.to_cell(x, y)
         if self.dead_taps or rc in self.dead_cells:
@@ -514,23 +677,38 @@ def run(game, *argv):
         patch(B, "PAUSE_FILE", os.path.join(tmp, "PAUSE"))
         patch(B, "NTFY_FILE", os.path.join(tmp, "none.txt"))
         patch(B, "time", FakeTime())
-        patch(B, "grab", lambda win: game.img)
+        patch(B, "grab", game.grab)
         patch(B, "img_scale", lambda win, img: 1.0)
         patch(B, "ocr", game.ocr)
         patch(B, "click_bg", game.click)
         patch(B, "drag", game.drag)
-        patch(B, "covered_by", lambda *a, **k: None)
+        patch(B, "covered_by", lambda *a, **k: game.covered)
         patch(B, "user_idle", lambda: 99.0)
-        patch(B, "pick_window", lambda hint: {"x": 0, "y": 0, "w": 720, "h": 1000, "pid": 1})
+        patch(B, "mouse_down", game.mouse)
+        patch(B, "on_screen", lambda *a, **k: not game.offscreen)
+        patch(B, "screens", lambda: [])
+        patch(B, "find_windows", game.windows)
+        patch(B, "pick_window", lambda hint: None if game.no_window else dict(game.window))
         patch(B, "mac_notify", lambda t, m: game.notes.append((t, m)))
         patch(B, "keep_awake", lambda: None)
         patch(B, "Keys", FakeKeys)
         patch(W, "find_grid", game.find_grid)
         patch(W, "read_cells", game.read_cells)
         patch(W, "is_selected", lambda img, grid, rc: game.selected == rc and not game.dead_taps)
+        patch(W, "crop_ocr", game.crop_ocr)
+        patch(W, "with_crop_ocr", lambda img, items, grid, fn: items)
+        patch(W, "check_geometry", game.check_geometry)
+        desk = os.path.join(tmp, "Desktop")
+        patch(R, "PACK_DIR", desk)
+        patch(R, "REVEAL", False)
         os.environ.pop("WATERBOT_NTFY", None)
         B.running = True
         B.main(list(argv))
+        for fn in sorted(os.listdir(desk)) if os.path.isdir(desk) else ():
+            with zipfile.ZipFile(os.path.join(desk, fn)) as z:
+                game.packed[fn] = z.namelist()
+                game.packed_log = z.read([n for n in z.namelist()
+                                          if n.endswith("/run.log")][0]).decode("utf-8")
         with open(os.path.join(tmp, "run.log"), encoding="utf-8") as f:
             return f.read()
     finally:
@@ -557,6 +735,10 @@ check("A：體力 6 點全部用在生產", (game.energy, game.events.count("pro
 check("A：體力用完停下來", reason(log), "體力用完")
 check("A：通知「用完」和「回滿」", [t for t, _ in game.notes], ["工坊體力用完", "工坊體力回滿了"])
 check("A：沒點到刪除、家園、鑽石", game.bad, [])
+zipped = [n for names in game.packed.values() for n in names]
+check("A：體力用完時存了體力視窗（還沒看過長什麼樣子），但不算出問題、沒存停下來的畫面",
+      (any("/8_體力視窗/" in n for n in zipped), any("/0_停下來時的畫面/" in n for n in zipped)),
+      (True, False))
 check("A：沒拖到別的地方去（每次拖曳都有合成）",
       game.drags, sum(e.startswith("merge") for e in game.events))
 
@@ -673,6 +855,106 @@ game = FakeGame({(0, 0): ("魚", 1), (0, 1): ("魚", 1), (1, 0): ("魚", 1), (1,
 log = run(game, "--no-generate")
 check("O：發現要兩個", "應該是要兩個" in log, True)
 check("O：做了兩個生魚片交出去", "deliver+30" in game.events, True)
+
+# P. 遊戲視窗不見了（縮小、切到別的桌面）：等一下，回不來就停下來通知，不去點別的視窗
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+game.gone = True
+log = run(game)
+check("P：視窗不見就停、一下都沒點", ("視窗不見" in reason(log), game.taps), (True, 0))
+check("P：有通知", any("視窗不見" in m for _, m in game.notes), True)
+
+# Q. 棋盤位置自檢一直不過（換台 Mac 版面不一樣）：一下都不點，停下來，截圖打包
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+game.geom_fail = True
+log = run(game)
+check("Q：自檢不過就停、一下都沒點", (reason(log), game.taps, game.drags),
+      ("棋盤位置自檢一直沒過", 0, 0))
+zipped = [n for names in game.packed.values() for n in names]
+check("Q：打包的 zip 裡有「位置檢查沒過」和停下來時的畫面",
+      (any("/2_位置檢查沒過/" in n for n in zipped), any("/0_停下來時的畫面/" in n for n in zipped)),
+      (True, True))
+check("Q：位置檢查的截圖有附標註圖", any(n.endswith("_標註.png") for n in zipped), True)
+
+# R. 點的位置跟畫面對不上（點 A 格、選到隔壁格）：兩次就停
+row = {(0, c): (n, lv) for c, (n, lv) in enumerate(
+    [("魚", 1), ("生魚片", 2), ("碎布", 1), ("魚餅", 3), ("長繩", 2), ("魚丸", 4)])}
+row[(4, 3)] = ("魚桶", 4)
+game = FakeGame(row, [(30, [("烤魚丸", 5)])], energy=6)
+game.tap_shift = 1
+log = run(game, "--no-generate")
+check("R：點錯格兩次就停", "對不上" in reason(log), True)
+check("R：沒有拖、沒有生產", (game.drags, game.energy), (0, 6))
+check("R：zip 裡有「點的位置對不上」",
+      any("/4_點的位置對不上/" in n for names in game.packed.values() for n in names), True)
+
+# S. 跑到一半視窗被拖走：那一次不點，重新看畫面後照常做完
+game = FakeGame(start, [(30, [("生魚片", 2)]), (20, [("魚餅", 3)])], energy=6,
+                webs={(1, 0)}, selected=(4, 3), later_orders=[(50, [("魚丸", 4)])])
+game.move_after = 6
+log = run(game)
+check("S：發現視窗被移動", "被移動" in log, True)
+check("S：之後照常交單、用完體力", (game.events.count("deliver+30"), reason(log)), (1, "體力用完"))
+
+# T. 遊戲一直被別的視窗蓋住：不點，等一分鐘就停下來通知
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+game.covered = ["Safari/文件"]
+log = run(game)
+check("T：被蓋住就不點、等太久停下來", ("蓋住" in reason(log), game.taps, game.drags), (True, 0, 0))
+
+# U. 要點的地方在螢幕外（視窗下半部被 Dock 擋住）：同上
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+game.offscreen = True
+log = run(game)
+check("U：在螢幕外就不點、停下來", ("螢幕外" in reason(log), game.taps), (True, 0))
+
+# V. 一開始有人按著滑鼠：等她放開再點，之後照常
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+game.mouse_busy = 3
+log = run(game, "--max-actions", "2")
+check("V：有人在用滑鼠就先等", "有人在用滑鼠" in log, True)
+check("V：之後照常解鎖蜘蛛網", "merge 生魚片" in game.events, True)
+
+# X. 跑到一半棋盤整個錯一格（版面變了）：看到之後一下都不再點，停下來。
+#    錯位的時間點掃過 1–24 下，包含「正在點訂單看圖鑑」的途中
+extra, why = [], set()
+for k in range(1, 25):
+    game = FakeGame(start, [(30, [("生魚片", 2)]), (20, [("魚餅", 3)])], energy=6,
+                    webs={(1, 0)}, selected=(4, 3))
+    game.shift_after = k
+    log = run(game)
+    if game.shift_seen is not None:
+        why.add(reason(log))
+        if game.taps != game.shift_seen:
+            extra.append((k, game.taps - game.shift_seen))
+check("X：不管什麼時候錯位，看到之後一下都沒再點", extra, [])
+check("X：停下來說自檢沒過", why, {"棋盤位置自檢一直沒過"})
+
+# Y. 圖鑑打開時遊戲被蓋住：不會把「蓋住」誤報成「彈窗關不掉」
+game = FakeGame({(0, 0): ("魚", 1), (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])])
+game.cover_on_popup = True
+log = run(game)
+check("Y：停下來的原因是被蓋住", ("蓋住" in reason(log), reason(log) != "彈窗關不掉"), (True, True))
+
+# Z. 啟動就出問題也要有 zip：找不到視窗、截圖失敗；附上的 run.log 從這次開頭算起
+game = FakeGame(start, [(30, [("生魚片", 2)])])
+game.no_window = True
+log = run(game)
+check("Z：找不到視窗也打包", len(game.packed), 1)
+check("Z：zip 裡的 run.log 有這次的開頭和原因",
+      ("開始執行" in game.packed_log, "找不到遊戲視窗" in game.packed_log), (True, True))
+game = FakeGame(start, [(30, [("生魚片", 2)])])
+game.grab_fail = True
+log = run(game)
+check("Z：第一張截圖就失敗也打包、有通知",
+      (len(game.packed), "程式出錯" in reason(log), bool(game.notes)), (1, True, True))
+
+# W. 正常體力用完收工：沒有問題就不打包；乾跑一定打包（讓她傳回來對照）
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=0)
+log = run(game, "--no-generate", "--max-actions", "1")
+check("W：做滿動作數正常結束不打包", game.packed, {})
+game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
+log = run(game, "--dry-run")
+check("W：乾跑一定打包", len(game.packed), 1)
 
 print()
 if fails:

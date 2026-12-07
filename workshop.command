@@ -13,7 +13,7 @@ echo "${BOLD}瘋狂水世界 家園工坊自動合成${OFF}"
 echo
 echo "開始前，遊戲停在家園工坊的棋盤（看得到上面的訂單和整個棋盤）。"
 echo
-echo "  1  只看不點：確認程式看得懂畫面（第一次先跑這個）"
+echo "  1  只看不點：開工前自檢，確認程式看得懂畫面、不會點錯（第一次先跑這個）"
 echo "  2  試跑：會點棋子和訂單來認東西，說它下一步想做什麼，但不合成、不生產"
 echo "  3  正式跑：交單、合成、生產，體力用完會通知"
 echo "  4  只合成和交單，不點生產器（不花體力）"
@@ -30,6 +30,6 @@ case "$pick" in
 esac
 
 echo
-echo "紀錄在 waterbot/out/workshop/run.log，出問題的截圖在 waterbot/out/workshop/shots。"
+echo "出問題時桌面會有一個「工坊回報_日期_時間.zip」，用 AirDrop 傳給開發者就好。"
 echo "按 Enter 關閉視窗。"
 read -r
