@@ -180,3 +180,84 @@ def click_bg(win, px, py, scale=1.0, restore_cursor=True):
         except Exception:   # noqa: BLE001 — 舊版 macOS 沒有也不影響點擊
             pass
     return int(gx), int(gy)
+
+
+def drag(win, p0, p1, scale=1.0, steps=14, duration=0.35, hold=0.08,
+         restore_cursor=True):
+    """從 p0 拖到 p1（截圖像素座標），合成棋子、把棋子拖進倉庫都靠它。
+
+    跟 click_bg 一樣走全域 CGEventPost，遊戲不用在前景。
+    按下 → 一路送「拖曳中」事件 → 放開。只送起點和終點的話，
+    很多遊戲會當成點兩下而不是拖曳，所以中間要有路徑。
+    落點常跑掉時（她用 AI 操作時遇過），把 duration 拉長、steps 加多。
+    整段大約 duration + 0.2 秒，期間游標會被借走，結束後放回原位。
+    """
+    before = cursor_pos() if restore_cursor else None
+
+    def glob(p):
+        return (win["x"] + p[0] / scale, win["y"] + p[1] / scale)
+
+    (ax, ay), (bx, by) = glob(p0), glob(p1)
+
+    def post(kind, x, y):
+        ev = Quartz.CGEventCreateMouseEvent(
+            None, kind, Quartz.CGPointMake(x, y), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGSessionEventTap, ev)
+
+    post(Quartz.kCGEventMouseMoved, ax, ay)
+    time.sleep(0.02)
+    post(Quartz.kCGEventLeftMouseDown, ax, ay)
+    time.sleep(hold)
+    for i in range(1, steps + 1):
+        t = i / steps
+        t = t * t * (3 - 2 * t)                 # 起步和收尾慢一點，比較像手指
+        post(Quartz.kCGEventLeftMouseDragged, ax + (bx - ax) * t, ay + (by - ay) * t)
+        time.sleep(duration / steps)
+    time.sleep(hold)
+    post(Quartz.kCGEventLeftMouseUp, bx, by)
+    time.sleep(0.03)
+    if before is not None:
+        Quartz.CGWarpMouseCursorPosition(before)
+        try:
+            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        except Exception:   # noqa: BLE001
+            pass
+    return (int(ax), int(ay)), (int(bx), int(by))
+
+
+def screens():
+    """每個螢幕的可用範圍（扣掉選單列和 Dock），全域座標、單位是點。
+
+    回傳 [(left, top, width, height, 縮放倍數)]。NSScreen 的座標原點在主螢幕
+    左下角、y 往上；CGEvent 的原點在左上角、y 往下，這裡換成後者。
+    """
+    import AppKit
+    out = []
+    lst = AppKit.NSScreen.screens() or []
+    if not lst:
+        return out
+    main_h = lst[0].frame().size.height
+    for s in lst:
+        vf = s.visibleFrame()
+        out.append((vf.origin.x, main_h - (vf.origin.y + vf.size.height),
+                    vf.size.width, vf.size.height, float(s.backingScaleFactor())))
+    return out
+
+
+def on_screen(gx, gy, margin=0.0):
+    """全域座標 (gx, gy) 在不在某個螢幕的可用範圍內，離邊緣至少 margin 點。
+
+    視窗下緣超出螢幕或被 Dock 蓋住時，點擊會落到 Dock 或別的地方。
+    """
+    sc = screens()
+    if not sc:
+        return True                          # 讀不到螢幕資訊就不擋（交給遮擋檢查）
+    return any(l + margin <= gx <= l + w - margin and t + margin <= gy <= t + h - margin
+               for l, t, w, h, _ in sc)
+
+
+def mouse_down():
+    """使用者現在有沒有按著滑鼠左鍵（觸控板按下也算）。"""
+    return bool(Quartz.CGEventSourceButtonState(
+        Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGMouseButtonLeft))

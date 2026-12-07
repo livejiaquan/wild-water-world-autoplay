@@ -1,0 +1,1212 @@
+#!/usr/bin/env python3
+"""家園工坊自動合成：照她的玩法流程生產、合成、交訂單，體力用完就停下來通知。
+
+開始前，遊戲停在家園工坊的棋盤畫面（看得到訂單列和 7×9 棋盤）。
+
+    python3 workshop_bot.py --look       # 什麼都不點，只看畫面，存一張標註圖（第一次先跑這個）
+    python3 workshop_bot.py --dry-run    # 會點棋子認名字、點訂單看要什麼，但不合成、不生產
+    python3 workshop_bot.py --no-generate  # 只合成、交單，不點生產器（不花體力）
+    python3 workshop_bot.py              # 正常跑
+
+每次只做一個動作，做完重新看畫面再決定下一個：
+    認棋子：沒看過的棋子點一下，讀下方「名稱（等級N）」。點一下只會選取，不花體力；
+            已經選取的不再點（生產器、體力瓶選取中再點一下就會用掉）。
+    讀訂單：點訂單托盤上的東西會跳圖鑑，讀標題和等級，再按 ✕ 關掉。
+    決定：交單 → 解鎖蜘蛛網 → 合訂單要的 → 生產（留 2 格空）→ 騰空間。規則在 workshop_plan.py。
+
+絕對不做：刪除、賣出、花鑽石、加速、按「增加格子」、拿生產器去合成。
+要丟東西、拖曳一直失敗、帳號在別處登入、看不懂畫面太久：停下來通知。
+
+換一台 Mac、視窗大小不同時，每次點之前都會檢查（guard）：
+    棋盤位置要通過自檢（倉庫鈕、訂單、格子大小、外圍顏色互相對得上）；
+    要點的地方不能在刪除鈕、家園鈕、最上面的鑽石列；
+    視窗沒有被移動、沒有被蓋住、沒有超出螢幕；人正在用滑鼠就先等。
+出問題的畫面照種類存起來，收工時打包成 zip 放桌面（workshop_report.py）。
+"""
+import argparse
+import json
+import os
+import signal
+import time
+import urllib.request
+from datetime import datetime, timedelta
+
+import cv2
+
+import workshop as W
+import workshop_data as wd
+import workshop_plan as P
+import workshop_report as R
+from bot import APP_HINTS, keep_awake, notify as mac_notify, pick_window
+from keys import Keys
+from ocr import ocr
+from runlog import RunLog
+from winio import (click_bg, covered_by, drag, find_windows, grab, img_scale, mouse_down,
+                   on_screen, screens, user_idle)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out", "workshop")
+STOP_FILE = os.path.join(HERE, "STOP")
+PAUSE_FILE = os.path.join(HERE, "PAUSE")
+NTFY_FILE = os.path.join(HERE, "ntfy_topic.txt")   # 手機通知的頻道名稱（自己建，不進 git）
+
+SETTLE_TAP = 0.45       # 點完等畫面反應
+SETTLE_DRAG = 0.8       # 拖完等合成動畫
+SETTLE_POPUP = 0.7      # 圖鑑彈窗跳出來的時間
+# 外觀距離小於這個就當成同一種棋子。錄影量到：同一種棋子（含跳動、閃光動畫）
+# 最大 2.51，不同種最小 3.68。認錯的代價很小：用掉／生產前會先讀名字確認，
+# 合成會檢查結果，錯了就重新認。
+SIG_SAME = 3.0
+TAPS_PER_LOOK = 10      # 每輪最多點幾個沒看過的棋子（不要一次認完才動）
+DRAG_FAILS_STOP = 2     # 連續幾次拖了沒合成就停下來通知
+UNKNOWN_STOP = 40       # 幾秒看不懂畫面就停
+IDLE_STOP = 60          # 同一個「沒事可做」持續幾秒就收工
+IDLE_BEFORE_DRAG = 1.0  # 拖曳會借走滑鼠：人剛動過滑鼠就先等一下
+NOEFFECT_STOP = 3       # 連續幾個動作畫面都沒變就停下來通知
+ACT_IDLE = 0.5          # 點之前，人至少要這麼久沒動滑鼠鍵盤（而且沒按著滑鼠）
+BLOCKED_STOP = 60       # 遊戲被蓋住、或要點的地方在螢幕外，超過幾秒就停下來通知
+WINDOW_WAIT = 60        # 遊戲視窗不見了（縮小、切到別的桌面）等幾秒
+MISMATCH_STOP = 2       # 點 A 格、選取框卻跑到 B 格幾次就停（座標換算錯了）
+NOBOARD_SHOT = 3        # 連續幾張找不到棋盤才截圖
+MIN_CELL_PX = 45        # 格子小於這個像素，字會讀錯（--look 會說要把視窗拉大）
+ENERGY_CAP = 200        # 體力上限（她的答案：200）
+ENERGY_MINUTES = 4      # 每 4 分鐘回 1 點
+HALT_WORDS = ("其他設備", "其他设备", "其他裝置", "重啟遊戲", "重启游戏", "重新登入")
+ENERGY_WORDS = ("體力不足", "体力不足", "補充體力", "购买体力", "購買體力", "恢復體力")
+FREE_WORDS = ("免費", "免费")
+
+running = True
+
+
+class Halt(Exception):
+    """要馬上停下來、通知她的狀況。kind 是回報資料夾的種類（workshop_report.KINDS）。"""
+
+    def __init__(self, msg, kind="stop"):
+        super().__init__(msg)
+        self.kind = kind
+
+
+def window_now(wid):
+    """同一個視窗（用視窗編號認）現在的位置和大小。不在畫面上（縮小、別的桌面）回傳 None。"""
+    return next((w for w in find_windows(min_size=1) if w["wid"] == wid), None)
+
+
+def same_bounds(a, b, tol=1):
+    return a is not None and b is not None and \
+        all(abs(a[k] - b[k]) <= tol for k in ("x", "y", "w", "h"))
+
+
+def same_grid(g, v, tol=0.15):
+    """兩個棋盤位置差不到 tol 格：比四個角（左上、右下），格子寬高變了也抓得到。"""
+    t = tol * v.cw
+    return all(abs(a - b) <= t for a, b in (
+        (g.x0, v.x0), (g.y0, v.y0),
+        (g.x0 + W.COLS * g.cw, v.x0 + W.COLS * v.cw),
+        (g.y0 + W.ROWS * g.ch, v.y0 + W.ROWS * v.ch)))
+
+
+def forbidden(grid, x, y, allow_store=False):
+    """(x, y) 是不是絕對不能點的地方。回傳那個地方的名字，可以點就回傳 None。
+
+    格子單位：u 往右、v 往下，原點是棋盤左上角。可以點的只有棋盤、上面的訂單列，
+    和（放倉庫時）左下的倉庫鈕。
+    """
+    u, v = (x - grid.x0) / grid.cw, (y - grid.y0) / grid.cw
+    xa, ya, xb, yb = W.DELETE_BTN
+    if xa - 0.2 <= u <= xb + 0.2 and ya - 0.2 <= v <= yb + 0.2:
+        return "刪除／賣出鈕"
+    hu, hv = W.HOME_AT
+    if abs(u - hu) <= 1.0 and abs(v - hv) <= 1.0:
+        return "家園鈕"
+    bottom = W.ROWS * grid.ch / grid.cw
+    if v > bottom + 0.15 and not (allow_store and u <= 0.9):
+        return "棋盤下面的按鈕區"
+    if v < -2.3:
+        return "最上面的體力／鑽石列"
+    if u < -0.6 or u > 7.6:
+        return "棋盤左右兩邊外面"
+    return None
+
+
+def on_sigint(*_):
+    global running
+    running = False
+
+
+def phone_topic():
+    t = os.environ.get("WATERBOT_NTFY", "").strip()
+    if not t and os.path.exists(NTFY_FILE):
+        with open(NTFY_FILE, encoding="utf-8") as f:
+            t = f.read().strip()
+    return t or None
+
+
+def notify(title, msg):
+    """Mac 通知；有設定 ntfy 頻道的話，手機也會收到（ntfy app 訂同一個頻道）。
+
+    回傳手機那邊的結果：None 沒設定、True 送出了、字串是失敗原因。
+    """
+    mac_notify(title, msg)
+    topic = phone_topic()
+    if not topic:
+        return None
+    body = json.dumps({"topic": topic, "title": title, "message": msg}).encode("utf-8")
+    try:
+        req = urllib.request.Request("https://ntfy.sh/", data=body,
+                                     headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=8).read()
+        return True
+    except Exception as e:       # noqa: BLE001 — 通知失敗不影響主流程
+        return f"{type(e).__name__}: {e}"
+
+
+class Bot:
+    def __init__(self, win, log, can_generate=True, report=None):
+        self.win, self.log = win, log
+        self.can_generate = can_generate
+        self.report = report      # 出問題時截圖分類存起來（workshop_report.Report）
+        self.scale = 1.0
+        self.grid = None
+        self.fresh = False        # 這一張畫面有沒有找到棋盤（找不到就沿用上一次的位置）
+        self.verified = None      # 通過位置自檢的棋盤位置；還沒有就什麼都不點
+        self.checks = []          # 最近一次位置自檢的結果
+        self.geom_bad = False     # 這一張找到了棋盤，但位置自檢沒過
+        self.small = False        # 自檢沒過時，格子是不是太小（視窗太小）
+        self.look_bounds = None   # 看畫面那時候視窗的位置和大小（點之前要一樣）
+        self.blocked_since = None  # 從什麼時候開始一直點不下去（被蓋住、在螢幕外）
+        self.mismatch = 0         # 點 A 格選取框卻跑到 B 格的次數
+        self.prev_sel = None      # 點下去之前選著哪一格（確定的才記）
+        self.sel_ok = True        # 最近一次 info_now(rc) 那一格有沒有選取框
+        self.noboard = 0          # 連續幾張找不到棋盤
+        self.layout_id = 0        # 版面編號：視窗移動、改大小、棋盤位置變了就加一，
+        self.layout_key = None    # 用舊版面算出來的點位就作廢
+        self.sent = 0             # 真的送出去的點擊和拖曳次數
+        self.just_tapped = None   # 剛點了哪一格、還沒確認有沒有選起來
+        self.img, self.items = None, []   # 最近一次看到的畫面（停下來時截圖用）
+        self.cells = {}
+        self.pieces = {}          # (r, c) -> Piece（認得名字的）
+        self.sigs = {}            # (r, c) -> 外觀特徵（認名字那時候的）
+        self.cache = []           # [(特徵, 名字, 等級)]：認過的外觀
+        self.unreadable = {}      # (r, c) -> 什麼時候點了卻讀不到名字
+        self.selected = None      # 目前選取的格子（再點一次生產器就會生產！）
+        self.sel_known = False    # selected 是確認過的，還是猜的
+        self.orders_seen = {}     # 訂單的 key -> needs
+        self.energy = None
+        self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
+        self.warehouse_full = False
+        self.drag_fails = 0
+        self.noeffect = 0         # 連續幾個動作點了沒反應
+        self.stall = {}           # 訂單 key -> 東西都有了卻沒出現「完成」的次數
+        self.size = (0, 0)        # 截圖寬高（像素），點擊前檢查有沒有超出視窗
+        self.stats = {"合成": 0, "生產": 0, "交單": 0, "認棋子": 0, "放倉庫": 0}
+
+    # ------------------------------------------------------------ 留證據
+    def state(self):
+        """程式當下怎麼想的，跟截圖一起存（回報用）。"""
+        g = self.grid
+        return {
+            "視窗": {k: self.win.get(k) for k in ("owner", "title", "x", "y", "w", "h")},
+            "截圖縮放": round(self.scale, 3),
+            "棋盤": g and {"x0": round(g.x0, 1), "y0": round(g.y0, 1),
+                          "cw": round(g.cw, 2), "ch": round(g.ch, 2)},
+            "位置自檢": [str(c) for c in self.checks],
+            "選取": [self.selected, self.sel_known],
+            "體力": self.energy,
+            "認得的棋子": {f"{r},{c}": f"{p.name}{p.level}" for (r, c), p in self.pieces.items()},
+            "拖曳失敗": self.drag_fails, "沒反應": self.noeffect, "點錯格": self.mismatch,
+            "統計": self.stats,
+        }
+
+    def evidence(self, kind, img=None, items=None, note="", force=False, extra_images=None):
+        if self.report is None:
+            return None
+        img = self.img if img is None else img
+        items = self.items if items is None else items
+        try:
+            path = self.report.add(kind, img, items, note=note, state=self.state(),
+                                   force=force, extra_images=extra_images)
+        except Exception as e:      # noqa: BLE001 — 存證據失敗不能讓主流程停
+            self.log.line(f"  [存回報截圖失敗] {type(e).__name__}: {e}")
+            return None
+        if path:
+            self.log.line(f"  截圖：{os.path.relpath(path, OUT)}（{note}）")
+        return path
+
+    # ------------------------------------------------------------ 看
+    def refresh_window(self):
+        """用視窗編號找同一個遊戲視窗現在的位置。不見了就等，等太久就停。
+
+        不重新挑視窗：挑到別的視窗（例如另一個同名 App）就會點錯地方。
+        """
+        t0 = None
+        while True:
+            w = window_now(self.win["wid"])
+            if w is not None:
+                if t0 is not None:
+                    self.log.say("遊戲視窗回來了")
+                self.win = w
+                return
+            if t0 is None:
+                t0 = time.time()
+                self.log.say("看不到遊戲視窗（被縮小、切到別的桌面、或關掉了），等它回來")
+            if not running or time.time() - t0 > WINDOW_WAIT:
+                raise Halt("遊戲視窗不見了（被縮小、切到別的桌面、或關掉了）", "stop")
+            time.sleep(2)
+
+    def look(self):
+        self.refresh_window()
+        img = grab(self.win)
+        self.scale = img_scale(self.win, img)
+        size = (img.shape[1], img.shape[0])
+        if size != self.size and self.verified is not None:
+            self.log.say(f"遊戲視窗大小變了（{self.size[0]}×{self.size[1]} → "
+                         f"{size[0]}×{size[1]}），重新確認棋盤位置")
+            self.verified = None
+        self.size = size
+        self.look_bounds = dict(self.win)
+        key = (self.win["x"], self.win["y"], self.win["w"], self.win["h"], size)
+        if key != self.layout_key:
+            self.layout_key = key
+            self.layout_id += 1
+        items = ocr(img)
+        g = W.find_grid(img, items)
+        self.geom_bad = False               # 這張有找到棋盤、但自檢沒過時才會變 True
+        if g is not None:
+            items = W.with_crop_ocr(img, items, g, ocr)
+            g = self.accept(img, items, g)
+        self.fresh = g is not None
+        if g is not None:
+            self.grid = g
+            self.noboard = 0
+        self.img, self.items = img, items
+        return img, items
+
+    def accept(self, img, items, g):
+        """這張畫面找到的棋盤位置能不能用。回傳可以用的 Grid，不能用回傳 None。
+
+        跟上次通過自檢的位置差不到 0.15 格就直接用（點完棋子跳出來的提示、
+        訂單捲動會擋住自檢要看的字，不能每張都要求全部通過）。
+        其他情況要整套自檢都過，才換成新的位置。
+        """
+        v = self.verified
+        if v is not None and same_grid(g, v):
+            self.geom_bad = False
+            return g
+        self.layout_id += 1                 # 位置跟上次確認的不一樣：之前算的點位都作廢
+        self.checks = W.check_geometry(img, items, g)
+        if all(c.ok for c in self.checks):
+            self.log.line(("棋盤位置變了，新位置" if v else "棋盤位置") + "通過自檢："
+                          f"左上 ({g.x0:.0f},{g.y0:.0f})，格子 {g.cw:.1f}×{g.ch:.1f} 像素")
+            self.verified = g
+            self.geom_bad = False
+            return g
+        self.geom_bad = True
+        self.small = g.cw < MIN_CELL_PX
+        bad = "；".join(str(c) for c in self.checks if not c.ok)
+        self.log.line(f"找到的棋盤位置沒通過自檢，先不點：{bad}")
+        self.evidence("geometry", img, items, note=bad,
+                      extra_images={"標註": annotate(img, items, g)})
+        return None
+
+    def info_now(self, rc=None):
+        """只讀下方資訊列（點完棋子用，比整張 OCR 快）。
+
+        給 rc 的話，那一格沒有選取框就回傳空的 Info：點擊沒生效時，
+        資訊列顯示的還是上一個選的東西，不能拿來當這一格的名字。
+        """
+        img = grab(self.win)
+        self.sel_ok = True
+        tapped, self.just_tapped = self.just_tapped == rc, None
+        if rc is not None and not W.is_selected(img, self.grid, rc):
+            self.sel_ok = False
+            self.where_selected(img, rc, tapped)
+            return W.Info()
+        if rc is not None and tapped:
+            self.mismatch = 0               # 剛點的那一格確實選起來了
+        items = W.crop_ocr(img, self.grid, W.INFO_BAR, ocr)
+        return W.read_info(items, self.grid)
+
+    def where_selected(self, img, rc, tapped):
+        """rc 沒選起來：看選取框在哪，順便記下現在選著哪一格。
+
+        剛剛才點了 rc，選取框卻在別格（不是 rc、也不是點之前選著的那格），
+        就是點的位置算錯了，連續幾次就停下來。沒點只是讀，不算。
+        """
+        sel = [c.rc for c in W.read_cells(img, self.grid) if c.sel]
+        self.selected, self.sel_known = (sel[0], True) if len(sel) == 1 else (None, False)
+        if not tapped or len(sel) != 1 or self.prev_sel is False or sel[0] in (rc, self.prev_sel):
+            return                          # 沒點、點之前不確定選著哪一格、或根本沒反應：分不出來
+        self.mismatch += 1
+        note = f"點 {rc}，選取框卻出現在 {sel[0]}"
+        self.log.say(note)
+        self.evidence("mismatch", img, [], note=note)
+        if self.mismatch >= MISMATCH_STOP:
+            raise Halt(f"點的位置跟畫面對不上（{note}），先停下來", "mismatch")
+
+    def empties(self, img=None):
+        cells = W.read_cells(img, self.grid) if img is not None else self.cells.values()
+        return sum(1 for c in cells if c.kind == "empty")
+
+    # ------------------------------------------------------------ 動
+    def inside(self, x, y):
+        w, h = self.size
+        return 0 <= x < w and 0 <= y < h
+
+    def user_busy(self, need=ACT_IDLE):
+        return user_idle() < need or mouse_down()
+
+    def guard(self, pts, why, is_drag=False, allow_store=False, lid=None):
+        """每次點、拖之前的檢查。可以動回傳 True；這次先不動回傳 False；要停下來就丟 Halt。
+
+        lid：算出這些點位時的版面編號。版面之後變過（視窗移動、改大小、棋盤位置變了），
+        點位就不能用了。
+        """
+        if not running:
+            return False
+        if self.verified is None:
+            self.log.line("  棋盤位置還沒通過自檢，不點")
+            return False
+        if self.geom_bad:
+            self.log.line("  這張畫面的棋盤位置沒通過自檢，不點")
+            return False
+        if lid is not None and lid != self.layout_id:
+            self.log.line("  畫面版面變了，剛剛算好的位置作廢，重新看畫面")
+            return False
+        for x, y in pts:
+            if not self.inside(x, y):
+                self.log.line(f"  ({x},{y}) 在遊戲視窗外面，不點")
+                return False
+            bad = forbidden(self.grid, x, y, allow_store)
+            if bad:
+                raise Halt(f"要{why}的位置 ({x},{y}) 落在{bad}，棋盤位置可能算錯了，先停下來",
+                           "mismatch")
+        if self.user_busy(IDLE_BEFORE_DRAG if is_drag else ACT_IDLE):
+            # 她正在用滑鼠或鍵盤：這次不點，回主迴圈等她停手（主迴圈等的時候
+            # 還是會看 q、STOP、暫停），停手後重新看畫面再決定
+            self.log.line("  有人在用滑鼠或鍵盤，先不點")
+            time.sleep(0.3)
+            return False
+        now = window_now(self.win["wid"])
+        if now is None or not same_bounds(now, self.look_bounds):
+            self.log.say("遊戲視窗被移動或改了大小，重新看畫面")
+            return False
+        margin = 0.3 * self.grid.cw / self.scale
+        for x, y in pts:
+            gx, gy = self.win["x"] + x / self.scale, self.win["y"] + y / self.scale
+            if not on_screen(gx, gy, margin):
+                return self.blocked("要點的地方在螢幕外面或被 Dock 擋住，請把遊戲視窗整個拉進螢幕")
+            blk = covered_by(self.win, x, y, self.scale)
+            if blk:
+                return self.blocked(f"遊戲被 {blk[0]} 蓋住了")
+        self.blocked_since = None
+        return True
+
+    def blocked(self, why):
+        now = time.time()
+        if self.blocked_since is None:
+            self.blocked_since = now
+            self.log.say(f"{why}，等它移開")
+        elif now - self.blocked_since > BLOCKED_STOP:
+            raise Halt(f"{why}，等了 {BLOCKED_STOP} 秒還是一樣", "stop")
+        time.sleep(2)
+        return False
+
+    def tap(self, x, y, why, lid=None):
+        self.log.line(f"點 ({x},{y})：{why}")
+        if not self.guard([(x, y)], why, lid=lid):
+            return False
+        click_bg(self.win, x, y, self.scale)
+        self.sent += 1
+        return True
+
+    def tap_cell(self, rc, why):
+        x, y = self.grid.center(*rc)
+        prev = self.selected if self.sel_known else False
+        if not self.tap(x, y, why):
+            return False
+        self.prev_sel = prev
+        self.just_tapped = rc
+        self.selected, self.sel_known = rc, False     # 點了不一定有生效，要讀畫面確認
+        return True
+
+    def drag_to(self, p0, p1, why, slow=False, allow_store=False):
+        self.log.line(f"拖 {p0} → {p1}：{why}")
+        if not self.guard([p0, p1], why, is_drag=True, allow_store=allow_store):
+            return False
+        drag(self.win, p0, p1, self.scale,
+             steps=60 if slow else 14, duration=2.0 if slow else 0.35)
+        self.sent += 1
+        return True
+
+    # ------------------------------------------------------------ 認棋子
+    def sync(self, img):
+        """用畫面更新棋盤模型：空掉的格子拿掉，外觀變了的格子重新認。回傳還不認得的格子。"""
+        cells = W.read_cells(img, self.grid)
+        self.cells = {c.rc: c for c in cells}
+        sel = [c.rc for c in cells if c.sel]
+        if sel:
+            self.selected, self.sel_known = sel[0], True
+        todo = []
+        for c in cells:
+            if c.kind in ("empty", "wood"):
+                self.pieces.pop(c.rc, None)
+                self.sigs.pop(c.rc, None)
+                continue
+            p = self.pieces.get(c.rc)
+            if p is not None and W.sig_dist(self.sigs.get(c.rc), c.sig) < SIG_SAME:
+                p.web = c.kind == "web"
+                continue
+            hit = self._from_cache(c.sig)
+            if hit:
+                self.pieces[c.rc] = P.Piece(c.rc, hit[0], hit[1], web=c.kind == "web",
+                                            gen=c.gen or self._is_gen(hit[0], hit[1]))
+                self.sigs[c.rc] = c.sig
+                continue
+            self.pieces.pop(c.rc, None)
+            if time.time() - self.unreadable.get(c.rc, 0) > 120:
+                todo.append(c)
+        return todo
+
+    def _from_cache(self, sig):
+        best = None
+        for s, name, lv in self.cache:
+            d = W.sig_dist(s, sig)
+            if d < SIG_SAME and (best is None or d < best[0]):
+                best = (d, name, lv)
+        return best[1:] if best else None
+
+    @staticmethod
+    def _is_gen(name, lv):
+        k = wd.lookup(name, lv)
+        return bool(k and k.kind == "gen")
+
+    def tap_safe(self, rc):
+        """現在點 rc 會不會只是選取。
+
+        生產器、體力瓶、家園幣、箱子「已經選著再點一下」就會生產或用掉。
+        選取狀態確定、而且選著的是別格，就安全；不確定時讀下方資訊列：
+        沒選東西、或選著的是普通物品（普通物品點兩下也不會怎樣）都安全；
+        選著的是會被點掉的東西、又分不出是不是 rc，就先把選取移走。
+        """
+        if self.sel_known and self.selected != rc:
+            return True
+        info = self.info_now()
+        if info.none:
+            self.selected, self.sel_known = None, True
+            return True
+        k = wd.lookup(info.name, info.level) if info.name else None
+        if k and k.kind == "item" and not info.producer:
+            return True                     # 選著的是普通物品
+        mine = self.pieces.get(rc)
+        if info.name and mine and \
+                (wd.norm(info.name), info.level) != (wd.norm(mine.name), mine.level):
+            return True                     # 選著的是別的東西
+        return self._move_selection(rc)
+
+    def _move_selection(self, rc):
+        """把選取移到一個點了不會怎樣的地方：認得的普通物品，或空格。"""
+        for prc, p in self.pieces.items():
+            k = p.kind
+            if prc != rc and k and k.kind == "item" and not p.web:
+                if not self.tap_cell(prc, "先點一個普通物品，確定選取在哪"):
+                    return False
+                time.sleep(SETTLE_TAP)
+                if W.is_selected(grab(self.win), self.grid, prc):
+                    self.selected, self.sel_known = prc, True
+                    return True
+                break
+        empty = next((c.rc for c in self.cells.values() if c.kind == "empty"), None)
+        if empty:
+            if not self.tap(*self.grid.center(*empty), "點空格，取消選取"):
+                return False
+            time.sleep(SETTLE_TAP)
+            if self.info_now().none:
+                self.selected, self.sel_known = None, True
+                return True
+        self.log.line(f"  {rc} 點下去可能會生產或用掉東西，不確定它是不是已經選著，先不點")
+        return False
+
+    def identify(self, todo):
+        """點沒看過的棋子，讀名字。點一下只會選取；已經選取的不再點，直接讀。
+        沒閃電的先點，選取位置確定了再點生產器。
+
+        回傳 0 代表這輪什麼都沒做（剩下的都不敢點），可以拿現有的認識去規劃；
+        其他代表做了事或被打斷，要重新看畫面。
+        """
+        n = done = 0
+        for c in sorted(todo, key=lambda c: c.gen):
+            if n >= TAPS_PER_LOOK or not running:
+                break
+            if c.rc != self.selected:
+                if not self.tap_safe(c.rc):
+                    continue
+                if not self.tap_cell(c.rc, "認棋子"):
+                    return 1                # 這次點不下去（有人在用滑鼠、被蓋住）：重新看畫面
+                time.sleep(SETTLE_TAP)
+                n += 1
+            info = self.info_now(c.rc)
+            if not info.name:
+                self.unreadable[c.rc] = time.time()
+                if self.sel_ok:
+                    self.selected, self.sel_known = None, False
+                    note = f"{c.rc} 選起來了，下面卻讀不到名字"
+                    self.evidence("unreadable", grab(self.win), [], note=note)
+                else:
+                    note = f"{c.rc} 點了沒有出現選取框"
+                    self.evidence("noeffect", grab(self.win), [], note=note)
+                self.log.line(f"  {note}")
+                continue
+            self.selected, self.sel_known = c.rc, True
+            p = P.Piece(c.rc, info.name, info.level, web=c.kind == "web",
+                        gen=c.gen or self._is_gen(info.name, info.level))
+            self.pieces[c.rc] = p
+            self.sigs[c.rc] = c.sig
+            if c.sig is not None:
+                self.cache.append((c.sig, info.name, info.level))
+            self.stats["認棋子"] += 1
+            done += 1
+            self.log.line(f"  {c.rc} = {info.name}（等級{info.level}）"
+                          f"{'' if p.kind else '  ← 表上查不到，照名字處理'}")
+        return n + done
+
+    # ------------------------------------------------------------ 訂單
+    def order_key(self, o):
+        return (o.reward, round(o.x / self.grid.cw))
+
+    def probe_orders(self, img, items):
+        """讀訂單要什麼：點托盤上的東西看圖鑑。讀過的記起來，訂單沒變就不再點。
+
+        圖鑑關不掉的話回傳 None（這一輪不要再做別的，交給主迴圈處理彈窗）。
+        """
+        orders = W.read_orders(img, items, self.grid)
+        lid = self.layout_id                # 托盤的位置是用這張畫面算的
+        if not orders:
+            self.evidence("order", img, items, note="訂單列一張都沒讀到")
+        for o in orders:
+            key = self.order_key(o)
+            if key in self.orders_seen:
+                o.needs = list(self.orders_seen[key])
+                continue
+            if o.done_at:
+                continue                    # 可以交的單直接交，不用知道內容
+            found = []
+            for slot in o.slots:
+                if len(found) >= 2 or not running:
+                    break
+                if not self.tap(*slot, f"看訂單 +{o.reward} 要什麼", lid=lid):
+                    if lid != self.layout_id:
+                        return None         # 版面變了，剩下的托盤位置都不能用
+                    continue
+                time.sleep(SETTLE_POPUP)
+                pimg, pitems = self.look()
+                pop = W.read_popup(pitems, self.grid)
+                if pop is None:
+                    self.evidence("order", pimg, pitems,
+                                  note=f"點訂單 +{o.reward} 的托盤 {slot}，沒跳出圖鑑")
+                    if not self.fresh or lid != self.layout_id:
+                        # 棋盤被不認得的東西蓋住（可能是圖鑑開了但字沒讀到）：
+                        # 不要再點下一個，交給主迴圈
+                        return None
+                    continue
+                if pop.title and pop.level:
+                    k = wd.lookup(pop.title, pop.level)
+                    if not any(f.name == pop.title and f.level == pop.level for f in found):
+                        found.append(wd.Need(pop.title, pop.level, k))
+                if not self.close_popup(pop):
+                    return None             # 沒讀完整，不記；下次重讀
+            if found:
+                self.orders_seen[key] = found
+                o.needs = found
+                self.log.say(f"訂單 +{o.reward}：" + "、".join(
+                    f"{n.name}（{n.level}級）{'' if n.kind else '?'}" for n in found))
+            else:
+                self.log.line(f"訂單 +{o.reward}：點了托盤沒跳圖鑑")
+        return orders
+
+    def check_quantities(self, orders):
+        """點圖鑑只知道要什麼，不知道要幾個：同一張單上兩個一樣的東西會被當成一個。
+        東西看起來都有了，卻連續幾輪沒出現「完成」，就當成要兩個。"""
+        alloc, _ = P.allocate(orders, P.items_of(self.pieces))
+        for o in orders:
+            key = self.order_key(o)
+            if o.needs and not o.done_at and all(alloc[id(o)]):
+                self.stall[key] = self.stall.get(key, 0) + 1
+                if self.stall[key] == 3 and len(o.needs) == 1:
+                    n = o.needs[0]
+                    o.needs.append(wd.Need(n.name, n.level, n.kind))
+                    self.orders_seen[key] = list(o.needs)
+                    self.log.say(f"訂單 +{o.reward} 的 {n.name} 有了卻不能交，應該是要兩個")
+            else:
+                self.stall.pop(key, None)
+
+    def close_popup(self, pop):
+        """按 ✕ 關掉彈窗，回傳有沒有關掉（彈窗不見了、而且棋盤又看得到了才算）。"""
+        if pop and pop.close_at:
+            self.tap(*pop.close_at, f"關掉{pop.title or '彈窗'}")
+            time.sleep(SETTLE_TAP)
+        _, items = self.look()
+        return W.read_popup(items, self.grid) is None and self.fresh
+
+    # ------------------------------------------------------------ 執行
+    def progress(self, ok, what):
+        """記錄這個動作有沒有讓畫面變化。連續幾次都沒有就停下來（不要一直點）。"""
+        if ok:
+            self.noeffect = 0
+            return None
+        self.noeffect += 1
+        self.log.line(f"  {what}：畫面沒變（連續第 {self.noeffect} 次）")
+        self.evidence("noeffect", note=f"{what}：畫面沒變（連續第 {self.noeffect} 次）")
+        if self.noeffect >= NOEFFECT_STOP:
+            return f"連續 {self.noeffect} 次{what}都沒反應，請看一下遊戲畫面"
+        return None
+
+    def do(self, act):
+        """執行一個動作並確認結果。回傳 None 繼續；字串 = 要停下來的原因。"""
+        self.log.say(act.why)
+        if act.kind == "tap" and act.detail.get("generate"):
+            return self.generate(act.at)
+        if act.kind == "tap":                       # 交單
+            if not self.tap(*act.at, act.why):
+                return None
+            time.sleep(1.2)
+            img, items = self.look()
+            still = any(o.done_at and abs(o.done_at[0] - act.at[0]) < 0.6 * self.grid.cw
+                        for o in W.read_orders(img, items, self.grid))
+            if not still:
+                self.stats["交單"] += 1
+                self.orders_seen.clear()            # 訂單列會往前補，重讀
+                self.stall.clear()
+            return self.progress(not still, "按完成")
+        if act.kind == "use":
+            if not self.confirm(act.at):
+                return None
+            before = self.empties()
+            old = self.cells.get(act.at)
+            if not self.tap_cell(act.at, act.why):
+                return None
+            time.sleep(SETTLE_DRAG)
+            img, cell = self._cell_after(act.at)
+            changed = cell.kind == "empty" or self.empties(img) < before or \
+                W.sig_dist(old.sig if old else None, cell.sig) >= SIG_SAME
+            self.pieces.pop(act.at, None)
+            return self.progress(changed, f"點{act.at}")
+        if act.kind == "drag":
+            return self.merge(act.at, act.to, act.why)
+        if act.kind == "store":
+            return self.store(act.at)
+        if act.kind == "reward":
+            before = self.empties()
+            if not self.tap(*self.grid.at(*W.REWARD_BOX_AT), act.why):
+                return None
+            time.sleep(SETTLE_DRAG)
+            img, _ = self.look()
+            return self.progress(self.fresh and self.empties(img) < before, "拿獎勵區")
+        return None
+
+    def confirm(self, rc):
+        """會花東西的點擊（生產、用掉）之前：選取它，讀下方名字，跟以為的一樣才繼續。
+
+        外觀快取可能認錯，點錯生產器或把要留的瓶子用掉都很可惜。
+        名字不一樣就改成讀到的名字，這次不點，下一輪重新決定。
+        """
+        p = self.pieces.get(rc)
+        if self.selected != rc:
+            if not self.tap_safe(rc):
+                return False                # 不確定它是不是已經選著，點下去可能就用掉了
+            if not self.tap_cell(rc, "先選取"):
+                return False
+            time.sleep(SETTLE_TAP)
+        info = self.info_now(rc)
+        if not info.name:
+            self.selected, self.sel_known = None, False
+        if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
+            self.selected, self.sel_known = rc, True
+            return True
+        self.log.say(f"{rc} 原本以為是 {p.name if p else '?'}，"
+                     f"下面寫的是 {info.name}（等級{info.level}），這次先不點")
+        self.cache = [e for e in self.cache if e[0] is not self.sigs.get(rc)]
+        if info.name:
+            self.pieces[rc] = P.Piece(rc, info.name, info.level, web=bool(p and p.web),
+                                      gen=bool(p and p.gen) or self._is_gen(info.name, info.level))
+        else:
+            self.pieces.pop(rc, None)
+            self.sigs.pop(rc, None)
+        return False
+
+    def _cell_after(self, rc):
+        img, _ = self.look()
+        return img, {c.rc: c for c in W.read_cells(img, self.grid)}[rc]
+
+    def merge(self, a, b, why):
+        if not self.drag_to(self.grid.center(*a), self.grid.center(*b), why,
+                            slow=self.drag_fails > 0):
+            return None
+        self.selected = b
+        time.sleep(SETTLE_DRAG)
+        img, cell = self._cell_after(a)
+        if cell.kind != "empty":                    # 動畫慢的話再等一下
+            time.sleep(0.6)
+            img, cell = self._cell_after(a)
+        bad = [s for s in (self.sigs.get(a), self.sigs.get(b)) if s is not None]
+        for rc in (a, b):                           # 兩格都變了，下輪重新認
+            self.pieces.pop(rc, None)
+            self.sigs.pop(rc, None)
+        if cell.kind == "empty":
+            self.drag_fails = 0
+            self.noeffect = 0
+            self.stats["合成"] += 1
+            return None
+        # 沒合成：可能根本沒拖動，或兩個其實不是同一種、交換了位置。
+        # 不管哪種，先把這兩格的外觀從快取拿掉，避免一直認錯一直拖。
+        self.drag_fails += 1
+        self.cache = [e for e in self.cache if not any(e[0] is s for s in bad)]
+        self.evidence("drag_fail", img, [], note=f"{why}：{a} 拖到 {b}，{a} 還不是空的")
+        if self.drag_fails >= DRAG_FAILS_STOP:
+            return "拖曳合成連續失敗，請看一下遊戲畫面"
+        self.log.say("這次沒合成，下次改慢慢拖")
+        return None
+
+    def store(self, rc):
+        u, v = W.WAREHOUSE_AT
+        target = self.grid.at(u, v - 0.45)          # 倉庫圖示在字的上面
+        if not self.drag_to(self.grid.center(*rc), target, "放進倉庫", allow_store=True):
+            return None
+        time.sleep(SETTLE_DRAG)
+        _, cell = self._cell_after(rc)
+        self.pieces.pop(rc, None)
+        if cell.kind == "empty":
+            self.stats["放倉庫"] += 1
+        else:
+            self.warehouse_full = True
+            self.log.say("倉庫放不進去，當作滿了")
+        return None
+
+    def generate(self, rc):
+        """點生產器出一個東西。沒選取的要先點一下選取（不花體力），再點才會生產。"""
+        if not self.confirm(rc):
+            return None
+        img, _ = self.look()                        # 確認選取花了點時間，用新畫面再數一次空格
+        if not self.fresh:
+            return None
+        before = self.empties(img)
+        if before < P.MIN_FREE:
+            self.log.line(f"  只剩 {before} 格空，先不生產")
+            return None
+        if not self.tap_cell(rc, "生產"):
+            return None
+        time.sleep(SETTLE_DRAG)
+        img, items = self.look()
+        if W.find_text(items, "棋盤已滿"):
+            self.log.say("遊戲說棋盤已滿")
+            return self.progress(False, "生產")
+        if self.fresh and self.empties(img) < before:
+            self.stats["生產"] += 1
+            self.noeffect = 0
+            return None
+        # 體力視窗長什麼樣子還沒看過，只認得有「體力」字樣的。
+        # 畫面最上面的體力是圖示不是字，所以棋盤被蓋住又讀到「體力」幾乎就是它。
+        # 其他彈窗（沒關掉的圖鑑之類）交給主迴圈處理，不能當成體力用完。
+        # 下方資訊列的說明文字可能也有「體力」（例如體力瓶），不算
+        info_y = self.grid.at(0, W.INFO_BAR[1])[1]
+        texts = [t for t, x, y, *_ in items if y < info_y]
+        if any(w in t for t in texts for w in ENERGY_WORDS) or \
+                (not self.fresh and W.read_popup(items, self.grid) is None
+                 and any("體力" in t or "体力" in t for t in texts)):
+            return self.energy_popup(img, items)
+        if not self.fresh:
+            self.evidence("unknown", img, items, note="點生產器後畫面被蓋住，不是體力視窗")
+            return None
+        return self.progress(False, "生產")
+
+    def energy_popup(self, img, items):
+        """點生產器沒出東西、跳了視窗：有免費的就領，沒有就算體力用完。
+
+        還沒看過這個視窗長什麼樣子（她沒錄到），所以只點寫著「免費」的地方，
+        其他什麼都不點（尤其是鑽石），截圖留著之後對照。
+        """
+        self.evidence("energy", img, items, note="點生產器跳出體力視窗", force=True)
+        info_y = self.grid.at(0, W.INFO_BAR[1])[1]     # 下方資訊列的說明文字不算
+        free = W.find_text([it for it in items if it[2] < info_y], *FREE_WORDS)
+        if free and forbidden(self.grid, *free):
+            self.log.say(f"「免費」字樣在{forbidden(self.grid, *free)}，不敢點")
+            free = None
+        if free:
+            if not self.tap(*free, "免費領體力"):
+                return None                 # 這次點不下去，下一輪再看
+            time.sleep(1.2)
+            self.log.say("領了免費體力")
+            self.energy = None
+            self.free_tried = False
+            return None
+        self.energy = 0
+        return "體力用完"
+
+
+def wait_full(log, energy):
+    """體力用完：通知，等到回滿再通知一次，然後收工（她說回滿要等她叫才繼續）。"""
+    need = max(ENERGY_CAP - (energy or 0), 0) * ENERGY_MINUTES * 60
+    full_at = datetime.now() + timedelta(seconds=need)
+    msg = f"體力用完了，大約 {full_at:%m/%d %H:%M} 回滿 {ENERGY_CAP}"
+    notify("工坊體力用完", msg)
+    log.say(msg + "，到時候會再通知一次（按 Ctrl+C 可以直接結束）")
+    end = time.time() + need
+    while running and time.time() < end:
+        if os.path.exists(STOP_FILE):
+            return
+        time.sleep(5)
+    if running:
+        notify("工坊體力回滿了", f"體力應該回到 {ENERGY_CAP} 了，要繼續的話再開一次")
+        log.say("體力回滿了，已通知")
+
+
+# ---------------------------------------------------------------- 只看不點
+KIND_MARK = {"empty": "·", "wood": "#", "web": "w", "piece": "o"}
+
+
+def look_only(win, log, report):
+    """開工前自檢，什麼都不點：權限、視窗、螢幕、棋盤位置、讀字、通知。
+
+    結果印在畫面上；標註圖 look.png、原圖 look_raw.png、全部數值 look.json，
+    也放進回報資料夾（--look 一定會打包 zip，方便 AirDrop 過來對照）。
+    """
+    import preflight
+    rows, bad, data = [], [], {}
+
+    def add(ok, name, value):
+        mark = {True: "PASS", False: "FAIL", None: "    "}[ok]
+        rows.append(f"{mark}  {name}：{value}")
+        data[name] = {"ok": ok, "value": value}
+        if ok is False:
+            bad.append(name)
+
+    sr, msg = preflight.check_screen_recording()
+    add(sr, "螢幕錄影權限（看畫面要用）", msg or ("有" if sr else "沒有"))
+    ax, _ = preflight.check_accessibility()
+    add(ax, "輔助使用權限（點擊要用）", "有" if ax else "沒有")
+    add(None, "遊戲視窗", f"[{win['owner']}] {win['title'] or '(無標題)'}  "
+                         f"{win['w']}×{win['h']} 點，左上 ({win['x']},{win['y']})")
+    sc = screens()
+    add(None, "螢幕可用範圍（扣掉選單列和 Dock）", "；".join(
+        f"({x:.0f},{y:.0f}) {w:.0f}×{h:.0f} 點 ×{k:g}" for x, y, w, h, k in sc) or "讀不到")
+    img = grab(win)
+    scale = img_scale(win, img)
+    add(None, "截圖", f"{img.shape[1]}×{img.shape[0]} 像素（每點 {scale:.2f} 像素）")
+    cx0, cy0, cx1, cy1 = W.content_rect(img)
+    add(None, "遊戲畫面寬 ÷ 高", f"{(cx1 - cx0) / max(cy1 - cy0, 1):.3f}（手機錄影是 0.563）")
+    items = ocr(img)
+    g = W.find_grid(img, items)
+    ann = img
+    if g is None:
+        add(False, "找到棋盤", "沒有（遊戲要停在家園工坊，整個棋盤和上面的訂單都要看得到）")
+    else:
+        items = W.with_crop_ocr(img, items, g, ocr)
+        add(True, "找到棋盤", f"左上 ({g.x0:.0f},{g.y0:.0f})，格子 {g.cw:.1f}×{g.ch:.1f} 像素")
+        add(g.cw >= MIN_CELL_PX, f"格子夠大（至少 {MIN_CELL_PX} 像素，太小字會讀錯，請把視窗拉大）",
+            f"{g.cw:.0f} 像素")
+        for c in W.check_geometry(img, items, g):
+            add(c.ok, "位置自檢：" + c.name, f"{c.value}（應該是 {c.want}）")
+        # 會點到的範圍（訂單列到倉庫鈕）四個角都要在螢幕可用範圍內
+        xa, ya, xb, yb = g.box(-0.6, -2.3, 7.6, W.WAREHOUSE_AT[1])
+        corners = [(win["x"] + x / scale, win["y"] + y / scale)
+                   for x in (xa, xb) for y in (ya, yb)]
+        off = [p for p in corners if not on_screen(*p, margin=0.3 * g.cw / scale)]
+        add(not off, "會點到的範圍都在螢幕上（沒被 Dock 或螢幕邊緣切到）",
+            "是" if not off else f"有 {len(off)} 個角在外面")
+        blk = covered_by(win, *g.center(4, 3), scale)
+        add(not blk, "棋盤沒被別的視窗蓋住", blk[0] if blk else "沒有")
+        rows += ["", describe(img, items, g)]
+        ann = annotate(img, items, g)
+    res = notify("工坊自檢", "收到這則通知，代表通知設定正常")
+    add(None if res is None else res is True, "手機通知（ntfy）",
+        "沒設定，只有 Mac 通知" if res is None else
+        "送出了，手機應該會收到" if res is True else f"送不出去：{res}")
+    verdict = "可以開始" if not bad else "先不要開始，這幾項沒過：" + "、".join(bad)
+    rows += ["", verdict]
+    text = "\n".join(rows)
+    log.say(text)
+    cv2.imwrite(os.path.join(OUT, "look_raw.png"), img)
+    cv2.imwrite(os.path.join(OUT, "look.png"), ann)
+    with open(os.path.join(OUT, "look.json"), "w", encoding="utf-8") as f:
+        json.dump({"結論": verdict, "檢查": data, "視窗": win, "螢幕": sc,
+                   "棋盤": g and {"x0": g.x0, "y0": g.y0, "cw": g.cw, "ch": g.ch},
+                   "讀到的字": [list(it) for it in items]},
+                  f, ensure_ascii=False, indent=2, default=str)
+    report.add("look", img, items, note=text, force=True, extra_images={"標註": ann})
+    return 0 if not bad else 1
+
+
+def describe(img, items, g):
+    cells = W.read_cells(img, g)
+    info = W.read_info(items, g)
+    out = [f"棋盤：左上 ({g.x0:.0f},{g.y0:.0f})，格子 {g.cw:.1f}×{g.ch:.1f} 像素",
+           f"體力：{W.read_energy(items, g)}　獎勵區有東西：{W.reward_badge(img, g)}",
+           f"選取中：{info.name or '（沒有）'}" + (f"（等級{info.level}）" if info.level else "")]
+    for o in W.read_orders(img, items, g):
+        out.append(f"訂單 +{o.reward}{'（可以交）' if o.done_at else ''}")
+    by = {c.rc: c for c in cells}
+    for r in range(W.ROWS):
+        row = ""
+        for c in range(W.COLS):
+            cell = by[(r, c)]
+            row += ("⚡" if cell.gen else KIND_MARK[cell.kind]) + ("*" if cell.sel else " ")
+        out.append("  " + row)
+    out.append("（· 空格  # 木板  w 蜘蛛網  o 棋子  ⚡ 生產器  * 選取中）")
+    return "\n".join(out)
+
+
+def annotate(img, items, g):
+    """標註圖：格子分類、訂單托盤、絕對不點的地方（紅框）、倉庫（綠圈）。"""
+    out = img.copy()
+    colors = {"empty": (200, 200, 200), "wood": (40, 80, 140), "web": (255, 255, 255),
+              "piece": (0, 200, 0)}
+    for cell in W.read_cells(img, g):
+        xa, ya, xb, yb = g.rect(cell.r, cell.c, inset=0.06)
+        cv2.rectangle(out, (xa, ya), (xb, yb), colors[cell.kind], 2)
+        if cell.gen:
+            cv2.circle(out, ((xa + xb) // 2, (ya + yb) // 2), 6, (0, 220, 255), -1)
+    cv2.rectangle(out, g.at(0, 0), (int(g.x0 + W.COLS * g.cw), int(g.y0 + W.ROWS * g.ch)),
+                  (0, 255, 255), 2)
+    for o in W.read_orders(img, items, g):
+        if not o.slots:                     # 托盤被視窗邊緣切掉的訂單不點，也不畫
+            continue
+        a, b = o.tray
+        y = o.slots[0][1]
+        cv2.rectangle(out, (a, y - int(0.4 * g.cw)), (b, y + int(0.4 * g.cw)), (255, 0, 255), 2)
+        for sx, sy in o.slots:
+            cv2.circle(out, (sx, sy), 4, (255, 0, 255), -1)
+    red = (0, 0, 255)
+    xa, ya, xb, yb = g.box(*W.DELETE_BTN)
+    cv2.rectangle(out, (xa, ya), (xb, yb), red, 3)
+    hu, hv = W.HOME_AT
+    cv2.rectangle(out, g.at(hu - 1.0, hv - 1.0), g.at(hu + 1.0, hv + 1.0), red, 3)
+    cv2.rectangle(out, g.at(-0.6, -3.6), g.at(7.6, -2.3), red, 3)
+    wu, wv = W.WAREHOUSE_AT
+    cv2.circle(out, g.at(wu, wv - 0.45), int(0.35 * g.cw), (0, 200, 0), 3)
+    return out
+
+
+NORMAL_ENDS = ("體力用完", "按了 q", "看到 STOP 檔", "乾跑看完一輪", "正常結束")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="家園工坊自動合成")
+    ap.add_argument("--app", default=",".join(APP_HINTS))
+    ap.add_argument("--look", action="store_true", help="什麼都不點，開工前自檢、存標註圖")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="點棋子認名字、點訂單看內容，說它想做什麼，但不合成、不生產、不交單")
+    ap.add_argument("--no-generate", action="store_true", help="不點生產器（不花體力）")
+    ap.add_argument("--max-actions", type=int, default=0, help="做幾個動作就停（0 = 不限）")
+    args = ap.parse_args(argv)
+
+    signal.signal(signal.SIGINT, on_sigint)
+    os.makedirs(OUT, exist_ok=True)
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
+    logpath = os.path.join(OUT, "run.log")
+    log_from = os.path.getsize(logpath) if os.path.exists(logpath) else 0
+    log = RunLog(OUT)
+    report = R.Report(OUT, log.logpath, clock=time.time, log_from=log_from)
+    log.line(f"工坊模式 參數: {vars(args)}")
+    win = pick_window(args.app)
+    if not win:
+        log.say("找不到遊戲視窗。請確認遊戲開著、停在家園工坊的棋盤。")
+        log.line("畫面上夠大的視窗：" + "、".join(
+            f"[{w['owner']}] {w['w']}x{w['h']}" for w in find_windows(min_size=300)))
+        log.finish({}, "找不到遊戲視窗")
+        pack(report, "找不到遊戲視窗", {}, always=True)
+        return 1
+    log.line(f"遊戲視窗：[{win['owner']}] {win['title']}  {win['w']}x{win['h']} "
+             f"@({win['x']},{win['y']})  wid={win['wid']}")
+    if args.look:
+        try:
+            rc = look_only(win, log, report)
+        except Exception as ex:             # noqa: BLE001
+            log.exception("自檢", ex)
+            rc = 1
+        log.finish({}, "只看不點")
+        pack(report, "只看不點", {}, always=True)
+        return rc
+
+    kb = Keys()
+    keep_awake()
+    bot = Bot(win, log, can_generate=not args.no_generate, report=report)
+    log.say("家園工坊：交單 → 解鎖 → 合訂單要的 → 生產，體力用完會通知")
+    log.say("不刪除、不賣、不花鑽石；要丟東西或卡住會停下來叫你")
+    if kb.ok:
+        log.say("按 空白鍵 暫停／繼續，按 q 結束")
+    if args.dry_run:
+        log.say("** 乾跑：會點棋子和訂單來認東西，但不合成、不生產、不交單 **")
+    if not phone_topic():
+        log.say("（沒設定手機通知，只會跳 Mac 通知；設定方式見 docs/workshop.md）")
+
+    paused = file_paused = False
+    reason = "正常結束"
+    unknown_since = None
+    idle_since, last_why = None, None
+    actions = popup_tries = 0
+    busy_said = False
+    try:
+        while running:
+            if os.path.exists(STOP_FILE):
+                reason = "看到 STOP 檔"
+                break
+            want = os.path.exists(PAUSE_FILE)
+            if want != file_paused:
+                file_paused = paused = want
+                log.say("⏸  已暫停" if paused else "▶️  繼續")
+            k = kb.get()
+            if k == "q":
+                reason = "按了 q"
+                break
+            if k in (" ", "p"):
+                paused = not paused
+                log.say("⏸  已暫停，按空白鍵繼續" if paused else "▶️  繼續")
+            if paused:
+                time.sleep(0.1)
+                continue
+            if bot.user_busy():
+                if not busy_said:
+                    log.line("有人在用滑鼠或鍵盤，等停手再繼續")
+                    busy_said = True
+                time.sleep(0.5)
+                continue
+            busy_said = False
+
+            img, items = bot.look()
+            lid = bot.layout_id
+            if any(h in t for t, *_ in items for h in HALT_WORDS):
+                notify("工坊停下來了", "帳號好像在別的地方登入了")
+                reason = "帳號在別處登入，不搶"
+                break
+            pop = W.read_popup(items, bot.grid) if bot.grid else None
+            if pop is not None:
+                if popup_tries >= 4:            # ✕ 的位置在這台 Mac 上可能不一樣
+                    notify("工坊停下來了", f"{pop.title or '彈窗'}關不掉，請手動關一下")
+                    reason = "彈窗關不掉"
+                    break
+                if popup_tries >= 1:
+                    bot.evidence("noeffect", img, items, note=f"按了 ✕ 但{pop.title or '彈窗'}還在")
+                sent = bot.sent
+                bot.close_popup(pop)
+                popup_tries += bot.sent > sent  # 只算真的點下去的（被蓋住沒點到的不算）
+                continue
+            popup_tries = 0
+            if not bot.fresh:
+                unknown_since = unknown_since or time.time()
+                if not bot.geom_bad:
+                    bot.noboard += 1
+                    if bot.noboard >= NOBOARD_SHOT:
+                        bot.evidence("no_board", img, items,
+                                     note=f"連續 {bot.noboard} 張找不到棋盤")
+                if time.time() - unknown_since > UNKNOWN_STOP:
+                    if bot.geom_bad and bot.small:
+                        notify("工坊停下來了", "遊戲視窗太小、字讀不清楚，請把視窗拉大再開")
+                        reason = "遊戲視窗太小，請拉大再開"
+                    elif bot.geom_bad:
+                        notify("工坊停下來了", "棋盤位置自檢一直沒過，請把桌面上的 zip 傳給開發者")
+                        reason = "棋盤位置自檢一直沒過"
+                    else:
+                        notify("工坊停下來了", "看不到工坊棋盤，請切回家園工坊")
+                        reason = "看不到工坊棋盤"
+                    break
+                time.sleep(1)
+                continue
+            unknown_since = None
+            e = W.read_energy(items, bot.grid)
+            if e is not None:
+                bot.energy = e
+
+            todo = bot.sync(img)
+            if todo and bot.identify(todo):
+                continue
+            orders = bot.probe_orders(img, items)
+            if orders is None or bot.layout_id != lid:
+                continue                        # 圖鑑沒關掉、或版面變了：重新看畫面
+            bot.check_quantities(orders)
+            empties = [rc for rc, c in bot.cells.items() if c.kind == "empty"]
+            wood = {rc for rc, c in bot.cells.items() if c.kind == "wood"}
+            act = P.plan(bot.pieces, empties, wood, orders, bot.energy,
+                         warehouse_full=bot.warehouse_full,
+                         reward_waiting=W.reward_badge(img, bot.grid),
+                         can_generate=bot.can_generate, selected=bot.selected)
+            if args.dry_run:
+                log.say(f"［乾跑］認得 {len(bot.pieces)} 個棋子，體力 {bot.energy}，"
+                        f"訂單 {len(orders)} 張")
+                for o in orders:
+                    log.say(f"  訂單 +{o.reward}: " + ("、".join(
+                        f"{x.name}({x.level})" for x in o.needs) or "（沒讀到）"))
+                log.say(f"［乾跑］下一步會：{act.why}")
+                reason = "乾跑看完一輪"
+                break
+            if act.kind == "stop":
+                if act.detail.get("energy") and act.at and not bot.free_tried:
+                    # 體力 0 的時候點生產器會跳體力視窗，裡面可能有一次免費的
+                    bot.free_tried = True
+                    log.say("體力 0，點生產器看看有沒有免費體力")
+                    if bot.generate(act.at) is None:
+                        continue
+                    act.detail["energy"] = True
+                if act.detail.get("energy"):
+                    reason = "體力用完"
+                    wait_full(log, bot.energy)
+                else:
+                    notify("工坊停下來了", act.why)
+                    reason = act.why
+                break
+            if act.kind == "wait":
+                if act.why != last_why:
+                    log.say(act.why)
+                    idle_since, last_why = time.time(), act.why
+                if time.time() - idle_since > IDLE_STOP:
+                    notify("工坊停下來了", act.why)
+                    reason = act.why
+                    break
+                time.sleep(3)
+                continue
+            idle_since, last_why = None, None
+            stop = bot.do(act)
+            if stop == "體力用完":
+                reason = stop
+                wait_full(log, bot.energy)
+                break
+            if stop:
+                notify("工坊停下來了", stop)
+                reason = stop
+                break
+            actions += 1
+            if args.max_actions and actions >= args.max_actions:
+                reason = f"做滿 {actions} 個動作"
+                break
+    except Halt as h:
+        notify("工坊停下來了", str(h))
+        reason = str(h)
+    except Exception as ex:                 # noqa: BLE001 — 出錯要通知，不要默默死掉
+        log.exception("主迴圈", ex)
+        notify("工坊停下來了", f"程式出錯：{type(ex).__name__}")
+        reason = f"程式出錯：{ex}"
+    finally:
+        kb.restore()
+    problem = not (reason in NORMAL_ENDS or reason.startswith("做滿"))
+    if problem and bot.img is not None:
+        bot.evidence("stop", note=reason, force=True)
+    log.say(f"收工：{reason}")
+    log.finish(bot.stats, reason)
+    pack(report, reason, bot.stats, always=args.dry_run or problem)
+    return 0
+
+
+def pack(report, reason, stats, always=False):
+    """把這次的截圖和紀錄打包到桌面。log 已經關了，所以直接印出來。"""
+    try:
+        path = report.finish(reason, stats, always=always)
+    except Exception as e:                  # noqa: BLE001 — 打包失敗不影響收工
+        print(f"打包回報失敗：{type(e).__name__}: {e}（資料夾在 {report.dir}）")
+        return None
+    if path:
+        print(f"\n這次的截圖和紀錄打包在：{path}")
+        print("要回報問題的話，把這個 zip 用 AirDrop 傳給開發者就好。")
+    return path
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -121,6 +121,15 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 介面只是外殼，背後跑的就是 start.command、citywar.command 用的同一支程式，
 所以兩種用法的行為、紀錄完全一樣，可以混著用。介面打開時，旁邊的終端機視窗不要關。
 
+## 家園工坊自動合成（測試版）
+
+遊戲停在家園工坊的棋盤，雙擊 **`workshop.command`**。第一次先選「只看不點」、再選「試跑」，
+確認它看得懂、想做的事對了，再正式跑。交單、解鎖、合成、生產都照玩家自己寫的流程，
+體力用完會通知；不刪除、不賣、不花鑽石，要丟東西時停下來問。
+每次點之前會檢查棋盤位置和視窗狀態，換一台 Mac 對不上就停下來，不會亂點；
+出問題時桌面會有一個分類好的回報 zip，AirDrop 傳回來就能查。
+細節、手機通知設定、還沒實機確認的部分見 [docs/workshop.md](docs/workshop.md)。
+
 ## 城戰自動派兵（19:00–20:00）
 
 聯盟城戰期間，自動把**耐久滿**的艦隊一直派到畫面正中央那座城，受損的先按維修等它修好。
@@ -387,6 +396,7 @@ python3 waterbot/bot.py --max-clicks-per-min 20   # 一分鐘幾下算卡住
 | `waterbot/audit.py` | 判讀影片並產生核對拼圖，供人目視稽核 |
 | `waterbot/probe_frames.py` | 印出單張圖的 OCR 結果 |
 | `waterbot/siege.py`、`siege_bot.py` | 城戰畫面判讀、城戰主迴圈 |
+| `waterbot/workshop*.py` | 家園工坊：`workshop.py` 畫面判讀和位置自檢、`workshop_data.py` 合成表、`workshop_plan.py` 決定下一步、`workshop_bot.py` 主迴圈和點擊前檢查、`workshop_report.py` 出問題時截圖分類打包 |
 | `gui/` | 圖形介面（Tkinter）：`app.py` 畫面、`widgets.py` 自製按鈕與配色、`runner.py` 在背景開／停／暫停原本的程式、`records.py` 讀通關紀錄 |
 | `docs/game-knowledge.md` | **遊戲知識庫**：畫面、座標、OCR 誤認、遊戲規則、外部資料，每條標明是實測還是外部 |
 | `tests/` | 回歸測試與真實畫面測試圖 |
