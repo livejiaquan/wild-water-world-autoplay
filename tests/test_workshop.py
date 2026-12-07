@@ -510,6 +510,7 @@ class FakeGame:
         self.appear_selected = False  # 冒出來的棋子直接是選取狀態
         self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
         self.sel_changes_look = False   # 選取中的棋子外觀會變（選取框蓋住一部分）
+        self.gift_after_free = False    # 領完免費體力會停在「恭喜獲得」，要點空白處才關
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
@@ -549,6 +550,9 @@ class FakeGame:
             out.append(("500", *g.at(3.5, 6.0), 1.0))
             if self.free_energy:
                 out.append(("免費領取", *g.at(3.5, 5.0), 1.0))
+        elif self.popup == "gift":
+            return [("恭喜獲得", *g.at(3.5, -1.0), 1.0), ("體力", *g.at(3.5, 2.0), 1.0),
+                    ("點擊空白區域關閉", *g.at(3.5, 9.9), 1.0)]
         elif self.popup:
             title, lv = self.popup
             out += [(title, *g.at(3.5, -1.38), 1.0), (f"等級{lv}", *g.at(3.5, -0.5), 1.0),
@@ -658,8 +662,12 @@ class FakeGame:
             if self.free_energy and self.near(x, y, 3.5, 5.0):
                 self.energy += 100
                 self.free_energy = False
-                self.popup = None
+                self.popup = "gift" if self.gift_after_free else None
                 self.events.append("free")
+            return
+        if self.popup == "gift":            # 「恭喜獲得」：點哪裡都會關
+            self.popup = None
+            self.events.append("gift closed")
             return
         if self.popup:
             if self.near(x, y, *self.close_at):
@@ -1207,6 +1215,20 @@ log = run(game, "--no-generate", "--max-actions", "12")
 check("AP：認錯最多各一次，之後照常合成交單",
       (log.count("原本以為是") <= 2, "merge 魚餅" in game.events, "deliver+30" in game.events),
       (True, True, True))
+
+# AQ. 領完免費體力停在「恭喜獲得」（她 12/8：畫面不動，要點邊緣才回來）：自己點掉再繼續
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=0, free_energy=True)
+game.gift_after_free = True
+log = run(game, "--max-actions", "6")
+check("AQ：關掉恭喜獲得、繼續生產交單、沒點到不該點的",
+      ("gift closed" in game.events, "deliver+30" in game.events, game.bad), (True, True, []))
+
+# AR. 目標訊息：做得出來的說整張單還要多少體力，做不出來的說缺什麼
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)]), (50, [("海藻汁", 6)])], energy=1)
+log = run(game)
+check("AR：說出目標和做不出來的單",
+      ("目前的目標：訂單 +30（生魚片（2級）），整張單大約還要" in log,
+       "現在做不出來的單（棋盤上沒有能生它的生產器）：+50（海藻汁）" in log), (True, True))
 
 print()
 if fails:

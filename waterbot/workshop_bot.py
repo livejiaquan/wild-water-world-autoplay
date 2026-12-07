@@ -85,6 +85,9 @@ ENERGY_MINUTES = 4      # 每 4 分鐘回 1 點
 HALT_WORDS = ("其他設備", "其他设备", "其他裝置", "重啟遊戲", "重启游戏", "重新登入")
 ENERGY_WORDS = ("體力不足", "体力不足", "補充體力", "购买体力", "購買體力", "恢復體力")
 FREE_WORDS = ("免費", "免费")
+GIFT_WORDS = ("點擊空白區域關閉", "点击空白区域关闭", "恭喜獲得", "恭喜获得")
+GIFT_TAP = (-0.35, 4.5)   # 關「恭喜獲得」點哪裡（格）：棋盤左邊框外的空隙，畫面回來後點到也不會怎樣
+NOSEL_BLANK = 2         # 同一格點了幾次都沒有選取框，就當成空格上的污漬，不再點
 
 running = True
 
@@ -242,6 +245,8 @@ class Bot:
         self.born = {}            # (r, c) -> 剛生出來、還沒認的棋子是哪種生產器生的
         self.dry = 0              # 連續生產幾次都沒有合成或交單
         self.goal = None          # 上次說過的目標（訂單順序），換了才再說
+        self.nosel = {}           # (r, c) -> 點了沒出現選取框的次數
+        self.blank = {}           # (r, c) -> 外觀：其實是空格（底圖有污漬被看成棋子），外觀沒變就不再點
         self.coins = 0            # 這次交單拿到的家園幣
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
@@ -541,8 +546,16 @@ class Bot:
                 self.guessed.add(c.rc)
                 continue
             self.forget(c.rc)
+            if c.rc in self.blank:
+                if W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME:
+                    continue                # 還是那塊污漬
+                del self.blank[c.rc]        # 外觀變了：真的有東西放上來
+                self.nosel.pop(c.rc, None)
             if time.time() - self.unreadable.get(c.rc, 0) > 120:
                 todo.append(c)
+        for rc in [rc for rc in self.blank if self.cells[rc].kind != "piece"]:
+            del self.blank[rc]
+            self.nosel.pop(rc, None)
         return todo
 
     def forget(self, rc):
@@ -584,15 +597,25 @@ class Bot:
         gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
         ranked, _, _ = P.schedule(orders, P.items_of(self.pieces), gens)
         todo = [(c, o) for _, c, o in ranked if c is not None and c > 0]
-        key = tuple(self.order_key(o) for _, o in todo)
-        if not todo or key == self.goal:
+        gk = {p.rc: p.kind for p in gens if not p.web}
+        stuck = []                          # 現在做不出來的單，和缺的是哪樣東西
+        for _, c, o in ranked:
+            if c is None and o.needs:
+                lack = [n.name for n in o.needs
+                        if n.kind is None or P.best_generator(n.kind.chain, gk) is None]
+                stuck.append(f"+{o.reward}（{'、'.join(lack) or '?'}）")
+        key = (tuple(self.order_key(o) for _, o in todo), tuple(stuck))
+        if key == self.goal or not (todo or stuck):
             return
         self.goal = key
-        cost, o = todo[0]
-        what = "、".join(f"{n.name}（{n.level}級）" for n in o.needs) or "還沒讀到內容"
-        self.log.say(f"目前的目標：訂單 +{o.reward}（{what}），大約還要 {cost:.0f} 點體力"
-                     + ("；之後依序：" + " → ".join(f"+{x.reward}" for _, x in todo[1:])
-                        if len(todo) > 1 else ""))
+        if todo:
+            cost, o = todo[0]
+            what = "、".join(f"{n.name}（{n.level}級）" for n in o.needs) or "還沒讀到內容"
+            self.log.say(f"目前的目標：訂單 +{o.reward}（{what}），整張單大約還要 {cost:.0f} 點體力"
+                         + ("；之後依序：" + " → ".join(f"+{x.reward}" for _, x in todo[1:])
+                            if len(todo) > 1 else ""))
+        if stuck:
+            self.log.say("現在做不出來的單（棋盤上沒有能生它的生產器）：" + "、".join(stuck))
 
     def settle_born(self):
         """剛生出來的棋子認出來了：記下這種生產器實際生了什麼（估體力用）。"""
@@ -695,6 +718,11 @@ class Bot:
                 else:
                     note = f"{c.rc} 點了沒有出現選取框"
                     self.evidence("noeffect", grab(self.win), [], note=note)
+                    self.nosel[c.rc] = self.nosel.get(c.rc, 0) + 1
+                    if self.nosel[c.rc] >= NOSEL_BLANK and c.kind == "piece":
+                        # 她的棋盤底圖有幾格有深色污漬，看起來不像空格，點了當然沒反應
+                        self.blank[c.rc] = c.sig
+                        note += f"（第 {self.nosel[c.rc]} 次，當成空格，不再點）"
                 self.log.line(f"  {note}")
                 continue
             self.selected, self.sel_known = c.rc, True
@@ -1364,7 +1392,7 @@ def main(argv=None):
     reason = "正常結束"
     unknown_since = None
     idle_since, last_why = None, None
-    actions = popup_tries = 0
+    actions = popup_tries = gift_tries = 0
     busy_said = False
     try:
         while running:
@@ -1400,6 +1428,18 @@ def main(argv=None):
                 notify("工坊停下來了", "帳號好像在別的地方登入了")
                 reason = "帳號在別處登入，不搶"
                 break
+            if bot.grid is not None and W.find_text(items, *GIFT_WORDS):
+                # 領完免費體力（或其他獎勵）會停在「恭喜獲得」，點空白的地方才會關
+                if gift_tries >= 4:
+                    notify("工坊停下來了", "「恭喜獲得」的畫面關不掉，請手動點一下")
+                    reason = "「恭喜獲得」關不掉"
+                    break
+                sent = bot.sent
+                bot.tap(*bot.grid.at(*GIFT_TAP), "關掉「恭喜獲得」")
+                gift_tries += bot.sent > sent
+                time.sleep(SETTLE_POPUP)
+                continue
+            gift_tries = 0
             pop = W.read_popup(items, bot.grid) if bot.grid else None
             if pop is not None:
                 if popup_tries >= 4:            # ✕ 的位置在這台 Mac 上可能不一樣
@@ -1466,7 +1506,7 @@ def main(argv=None):
                 bot.scan_tried.update(bot.order_key(o) for o in ready)
                 bot.scan_due = True
                 continue
-            empties = [rc for rc, c in bot.cells.items() if c.kind == "empty"]
+            empties = [rc for rc, c in bot.cells.items() if c.kind == "empty" or rc in bot.blank]
             wood = {rc for rc, c in bot.cells.items() if c.kind == "wood"}
             bot.announce(orders)
             act = P.plan(bot.pieces, empties, wood, orders, bot.energy,
