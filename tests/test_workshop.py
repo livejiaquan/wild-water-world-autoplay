@@ -449,6 +449,10 @@ class FakeGame:
         self.look_alike = {}        # (名字, 等級) -> 外觀看起來像哪一個（家園幣、體力瓶各級很像）
         self.appear = []            # [(點了幾下之後, 格子, (名字, 等級))]：之後才冒出來的棋子
         self.scroll = 0.0           # 訂單列往左捲了幾像素
+        self.lose_after_swipe = 0   # 滑完訂單列後，接下來幾張畫面找不到棋盤（掃到一半被打斷）
+        self.stale_reads = 0        # 選了新的格子後，資訊列前幾次讀到的還是上一個東西
+        self.appear_selected = False  # 冒出來的棋子直接是選取狀態
+        self.stale, self.stale_piece = 0, None
         self.swipes = 0
 
     # ---- 畫面
@@ -498,7 +502,11 @@ class FakeGame:
         return out
 
     def info_items(self):
-        p = self.board.get(self.selected)
+        if self.stale:                      # 資訊列還沒換：顯示上一個選的東西
+            self.stale -= 1
+            p = self.stale_piece
+        else:
+            p = self.board.get(self.selected)
         if p:
             return [(f"{p[0]}（等級{p[1]}）", *self.g.at(2.0, 9.6), 1.0)]
         return [("點擊棋子以在此處閱讀其詳細資訊", *self.g.at(3.0, 9.9), 1.0)]
@@ -511,6 +519,9 @@ class FakeGame:
 
     def find_grid(self, img, items=None):
         if self.popup:
+            return None
+        if getattr(self, "lost", 0):
+            self.lost -= 1
             return None
         if self.shift_after is not None and self.taps >= self.shift_after:
             if self.shift_seen is None:
@@ -547,6 +558,8 @@ class FakeGame:
             if self.taps >= t and rc not in self.board:
                 self.board[rc] = piece
                 self.appear.remove((t, rc, piece))
+                if self.appear_selected:
+                    self.selected = rc
         out = []
         for r in range(W.ROWS):
             for c in range(W.COLS):
@@ -629,6 +642,8 @@ class FakeGame:
         n, lv = self.board[rc]
         k = wd.lookup(n, lv)
         if rc != self.selected:
+            if self.stale_reads:
+                self.stale, self.stale_piece = self.stale_reads, self.board.get(self.selected)
             self.selected = rc
             return
         if k.kind == "gen":
@@ -665,6 +680,8 @@ class FakeGame:
         if a is None and ya <= p0[1] <= yb and ya <= p1[1] <= yb:     # 滑訂單列
             self.swipes += 1
             self.scroll = min(max(self.scroll + (p0[0] - p1[0]), 0.0), self.max_scroll())
+            if self.lose_after_swipe and self.swipes == 1:
+                self.lost = self.lose_after_swipe
             return
         if a is None or a not in self.board or a in self.webs or not self.drag_ok:
             return
@@ -1027,6 +1044,52 @@ game = FakeGame({(2, 2): ("魚餅", 3)}, [(70, [("魚餅", 3)])] + far[:4], ener
 game.scroll = game.max_scroll()
 log = run(game, "--no-generate", "--max-actions", "2")
 check("AD：捲在後面也找得到最前面那張、交掉", "deliver+70" in game.events, True)
+
+# AE. 選著的家園幣被外觀猜錯等級、又看不到選取框：不能推論「選著的是別格」就點下去（會用掉）
+game = FakeGame({(0, 0): ("大量家園幣", 3)}, [(30, [("生魚片", 2)])], energy=6)
+game.look_alike = {("一疊家園幣", 4): ("大量家園幣", 3)}
+game.appear = [(1, (0, 1), ("一疊家園幣", 4))]
+game.hide_sel = True
+game.appear_selected = True
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AE：猜錯的一疊家園幣沒被點掉", any(e.startswith("use") for e in game.events), False)
+
+# AF. 掃訂單列滑到一半找不到棋盤：丟掉看到一半的，重掃，最後還是讀到全部、交到後面那張
+game = FakeGame({(2, 2): ("生魚片", 2), (2, 3): ("生魚片", 2)}, far, energy=6)
+game.lose_after_swipe = 1
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AF：被打斷後重掃，後面那張 +90 有交", ("訂單列一共 5 張" in log, "deliver+90" in game.events),
+      (True, True))
+
+# AG. 五張獎勵都一樣（+30）：對齊不會錯位，讀到 5 張、交到後面那張
+same = [(30, [("烤魚丸", 5)]), (30, [("長褲", 10)]), (30, [("漁夫帽", 7)]),
+        (30, [("衣服", 5)]), (30, [("魚餅", 3)])]
+game = FakeGame({(2, 2): ("生魚片", 2), (2, 3): ("生魚片", 2)}, same, energy=6)
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AG：獎勵一樣也讀到 5 張、交到魚餅那張",
+      ("訂單列一共 5 張" in log, "merge 魚餅" in game.events, game.events.count("deliver+30")),
+      (True, True, 1))
+
+# AH. 看不到的單要兩個一樣的：滑過去沒「完成」就改成要兩個，再做一個、再滑過去交
+two = far[:4] + [(90, [("魚餅", 3), ("魚餅", 3)])]
+game = FakeGame({(2, 2): ("魚餅", 3), (4, 3): ("魚桶", 4)}, two, energy=20)
+log = run(game, "--max-actions", "30")
+check("AH：看不到的單要兩個也交得掉", ("應該是要兩個" in log, "deliver+90" in game.events), (True, True))
+
+# AI. 交掉一張後，另一張可以交的滑到同一個位置：還是算交成功（不要當成沒反應）
+game = FakeGame({(2, 2): ("魚餅", 3), (2, 3): ("生魚片", 2)},
+                [(50, [("魚餅", 3)]), (40, [("生魚片", 2)])], energy=6)
+log = run(game, "--no-generate", "--max-actions", "2")
+check("AI：兩張都交了、都有算到", (game.events.count("deliver+50"), game.events.count("deliver+40"),
+                             "按完成：畫面沒變" in log), (1, 1, False))
+
+# AJ. 選了新格子，資訊列第一次讀到的還是上一個東西：不能拿來當新格子的名字
+game = FakeGame({(0, 0): ("大量家園幣", 3)}, [(30, [("生魚片", 2)])], energy=6)
+game.look_alike = {("一疊家園幣", 4): ("大量家園幣", 3)}
+game.appear = [(1, (0, 1), ("一疊家園幣", 4))]
+game.stale_reads = 1
+log = run(game, "--no-generate", "--max-actions", "3")
+check("AJ：資訊列慢一步也不會把一疊當成大量拖去合", game.drags, 0)
 
 print()
 if fails:

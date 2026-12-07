@@ -168,3 +168,5 @@ class Order:
     tray: tuple = None              # 托盤左右邊界 (x0, x1)
     slots: list = field(default_factory=list)   # 托盤上可能放物品的位置，點了看圖鑑
     hidden: bool = False            # 訂單列捲走、現在畫面上看不到（不能按完成、不能點）
+    sig: object = None              # 托盤的縮圖：獎勵一樣的訂單靠它分辨（滑訂單列時對齊用）
+    key: tuple = None               # 掃訂單列時記下的 (獎勵, 在整條訂單列上的位置)

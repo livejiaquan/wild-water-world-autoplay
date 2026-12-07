@@ -552,19 +552,63 @@ def bar_may_hide(orders, grid):
     return orders[0].x - step < left, orders[-1].x + step > right
 
 
-def bar_shift(before, after, grid):
-    """訂單列滑了多少像素（往左滑是負的）：用兩張畫面上同樣的「+N」對齊。
+ORDER_SIG_SAME = 0.045   # 托盤縮圖平均差（0–1）：她的截圖同一張單 0.007–0.018、不同單 0.081–0.095
 
-    同樣獎勵的配對算出位移，取最多配對同意的那個。對不起來回傳 None。
+
+def tray_sig(img, tray, py, u):
+    """托盤上那一條（放物品的地方）縮成 24×8 灰階，拿來分辨獎勵一樣的訂單。"""
+    if tray is None:
+        return None
+    a, b = tray
+    y0, y1 = int(py + 0.15 * u), int(py + 0.85 * u)
+    if a < 0 or b > img.shape[1] or y0 < 0 or y1 > img.shape[0] or b - a < 4 or y1 - y0 < 4:
+        return None
+    crop = cv2.cvtColor(img[y0:y1, a:b], cv2.COLOR_BGR2GRAY)
+    return cv2.resize(crop, (24, 8), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+
+
+def _same_order(a, b):
+    if a.reward != b.reward:
+        return False
+    if a.sig is None or b.sig is None:
+        return True
+    return float(np.mean(np.abs(a.sig - b.sig))) < ORDER_SIG_SAME
+
+
+def bar_shift(before, after, grid, expect=None):
+    """訂單列滑了多少像素（往左滑是負的）：用前後兩張畫面上同一張訂單對齊。
+
+    每一種可能的位移都檢查「前後兩張畫面看得到的地方是不是全部對得上」，
+    （獎勵一樣的訂單靠托盤縮圖分辨）。對得上的不只一個時：
+      - 原地也全部對得上，就是沒動（滑到底了）；
+      - 不然挑最接近 expect（這次應該滑多少）的。
+    都對不上回傳 None。
     """
     tol = 0.3 * grid.cw
-    cands = [a.x - b.x for b in before for a in after if a.reward == b.reward]
-    best, votes = None, 0
-    for dx in cands:
-        n = sum(1 for d in cands if abs(d - dx) <= tol)
-        if n > votes or (n == votes and best is not None and abs(dx) < abs(best)):
-            best, votes = dx, n
-    return best
+    lo, hi = grid.at(BAR_EDGE[0] + 0.5, 0)[0], grid.at(BAR_EDGE[1] - 0.5, 0)[0]
+
+    def fits(dx):
+        hits = 0
+        for src, dst, d in ((before, after, dx), (after, before, -dx)):
+            for o in src:
+                p = o.x + d
+                if not lo <= p <= hi:
+                    continue
+                if not any(abs(q.x - p) <= tol and _same_order(o, q) for q in dst):
+                    return None
+                hits += 1
+        return hits
+
+    cands = sorted({round(a.x - b.x) for b in before for a in after if _same_order(a, b)})
+    ok = [(dx, h) for dx in cands for h in [fits(dx)] if h]
+    if not ok:
+        return None
+    still = [dx for dx, h in ok if abs(dx) <= tol]
+    if still:
+        return still[0]                     # 原地也全部對得上：沒動
+    if expect is None:
+        return max(ok, key=lambda t: (t[1], -abs(t[0])))[0]
+    return min(ok, key=lambda t: abs(t[0] - expect))[0]
 
 
 def read_orders(img, items, grid):
@@ -580,6 +624,7 @@ def read_orders(img, items, grid):
             continue
         o = wd.Order(reward=int(m.group(1)), x=x)
         o.tray = tray_span(x, grid.cw)
+        o.sig = tray_sig(img, o.tray, y, grid.cw)
         # 訂單列捲到一半、托盤被視窗邊緣切掉的，不點（猜的位置可能在視窗外面）
         if o.tray[0] >= 0 and o.tray[1] <= img.shape[1]:
             o.slots = slot_guesses(o.tray, y, grid.cw)

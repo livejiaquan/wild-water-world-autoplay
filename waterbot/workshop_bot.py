@@ -210,6 +210,7 @@ class Bot:
         self.hidden = {}          # 掃訂單列時看過的訂單：key -> Order
         self.scan_due = True      # 要不要掃一次訂單列（剛開始、交單之後）
         self.scan_tried = set()   # 看不到的單湊齊了、為它掃過一次的（避免一直來回滑）
+        self.scan_fails = 0       # 連續幾次掃到一半被打斷
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
         self.warehouse_full = False
@@ -344,8 +345,16 @@ class Bot:
             info = W.Info()
             if sel:
                 info = W.read_info(W.crop_ocr(img, self.grid, W.INFO_BAR, ocr), self.grid)
-                if info.name or rc is None:
+                if rc is None:
                     break
+                if info.name:
+                    # 選取框出來了，資訊列可能還是上一個東西的名字：隔一下再讀一次，一樣才算
+                    time.sleep(0.2)
+                    again = W.read_info(W.crop_ocr(grab(self.win), self.grid, W.INFO_BAR, ocr),
+                                        self.grid)
+                    if (again.name, again.level) == (info.name, info.level):
+                        break
+                    info = W.Info()
             if time.time() >= end:
                 break
             time.sleep(0.25)
@@ -477,6 +486,8 @@ class Bot:
         sel = [c.rc for c in cells if c.sel]
         if sel:
             self.selected, self.sel_known = sel[0], True
+        elif self.sel_known and self.selected is not None:
+            self.sel_known = False      # 以為選著某格，畫面上卻沒有選取框：不要再相信記得的
         todo = []
         for c in cells:
             if c.kind in ("empty", "wood"):
@@ -534,9 +545,9 @@ class Bot:
         if k and k.kind == "item" and not info.producer:
             return True                     # 選著的是普通物品
         mine = self.pieces.get(rc)
-        if info.name and mine and \
+        if info.name and mine and rc not in self.guessed and \
                 (wd.norm(info.name), info.level) != (wd.norm(mine.name), mine.level):
-            return True                     # 選著的是別的東西
+            return True                     # 選著的是別的東西（rc 是用外觀猜的就不能這樣推）
         return self._move_selection(rc)
 
     def _move_selection(self, rc):
@@ -608,6 +619,8 @@ class Bot:
 
     # ------------------------------------------------------------ 訂單
     def order_key(self, o):
+        if o.hidden and o.key is not None:
+            return o.key                    # 看不到的單：用掃到它那時候記下的位置
         return (o.reward, round((o.x + self.bar_off) / self.grid.cw))
 
     def swipe_bar(self, forward):
@@ -622,6 +635,24 @@ class Bot:
             return None
         return img, items
 
+    def swipe_px(self, forward):
+        """滑一次訂單列「應該」移多少像素（往左是負的）。實際會差一點，只拿來在對不準時挑最接近的。"""
+        d = (SWIPE_U[0] - SWIPE_U[1]) * self.grid.cw
+        return -d if forward else d
+
+    def _needs_more(self, orders):
+        """特地滑過來交、東西都有了卻沒「完成」：跟 check_quantities 一樣，當成要兩個。"""
+        alloc, _ = P.allocate(orders, P.items_of(self.pieces))
+        for o in orders:
+            key = self.order_key(o)
+            if key in self.scan_tried and o.needs and not o.done_at and all(alloc[id(o)]) \
+                    and len(o.needs) == 1:
+                n = o.needs[0]
+                o.needs.append(wd.Need(n.name, n.level, n.kind))
+                self.orders_seen[key] = list(o.needs)
+                self.scan_tried.discard(key)    # 湊齊兩個之後還要再滑過來交
+                self.log.say(f"訂單 +{o.reward} 的 {n.name} 有了卻不能交，應該是要兩個")
+
     def _swipe_to_start(self, orders):
         """一直往右滑，直到訂單列不動（捲到最左邊）。"""
         for _ in range(SWIPES_MAX):
@@ -629,7 +660,7 @@ class Bot:
             if r is None:
                 return None
             new = W.read_orders(*r, self.grid)
-            dx = W.bar_shift(orders, new, self.grid)
+            dx = W.bar_shift(orders, new, self.grid, expect=self.swipe_px(False))
             orders = new
             if dx is not None and abs(dx) < 0.3 * self.grid.cw:
                 break
@@ -637,12 +668,25 @@ class Bot:
         return r
 
     def scan_orders(self):
+        """掃一次訂單列。被打斷就把看到一半的全部丟掉、下一輪重掃（重掃會先滑回最左邊）；
+        連續 3 次都被打斷，就先只看畫面上的單，等下次交單再試。"""
+        r = self._scan()
+        if r is None:
+            self.hidden, self.bar_off = {}, 0.0
+            self.scan_fails += 1
+            self.scan_due = self.scan_fails < 3
+            if not self.scan_due:
+                self.log.say("滑訂單列一直被打斷，先只看畫面上的單")
+            return None
+        self.scan_fails, self.scan_due = 0, False
+        return True
+
+    def _scan(self):
         """把訂單列從最左邊滑到最右邊，每張單都讀內容。看完滑回最左邊。
 
         中途看到可以交的單就停在那裡，讓主迴圈去按完成。
         回傳 True 看完（要重新看畫面）；None 被打斷。
         """
-        self.scan_due = False
         img, items = self.img, self.items
         orders = W.read_orders(img, items, self.grid)
         earlier, later = W.bar_may_hide(orders, self.grid)
@@ -661,7 +705,9 @@ class Bot:
             if got is None:
                 return None
             for o in got:
-                seen[self.order_key(o)] = o
+                o.key = self.order_key(o)
+                seen[o.key] = o
+            self._needs_more(got)
             if any(o.done_at for o in got):
                 self.log.say("有一張可以交了，先交")
                 self.hidden = seen
@@ -672,7 +718,8 @@ class Bot:
             if r is None:
                 return None
             img, items = r
-            dx = W.bar_shift(got, W.read_orders(img, items, self.grid), self.grid)
+            dx = W.bar_shift(got, W.read_orders(img, items, self.grid), self.grid,
+                             expect=self.swipe_px(True))
             if dx is None:
                 self.log.say("滑完對不起來，不知道滑了多少，先不看後面的單")
                 self.evidence("order", img, items, note="滑訂單列之後對不起來")
@@ -795,7 +842,11 @@ class Bot:
                 return None
             time.sleep(1.2)
             img, items = self.look()
+            # 交掉的那張還在原位、還有「完成」才算沒交成（別張滑過來剛好也能交不算）
+            o0 = act.order
             still = any(o.done_at and abs(o.done_at[0] - act.at[0]) < 0.6 * self.grid.cw
+                        and (o0 is None or (o.reward == o0.reward
+                                            and abs(o.x - o0.x) < 0.6 * self.grid.cw))
                         for o in W.read_orders(img, items, self.grid))
             if not still:
                 self.stats["交單"] += 1
