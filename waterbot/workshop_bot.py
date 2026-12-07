@@ -772,16 +772,13 @@ class Bot:
         """
         img, items = self.img, self.items
         orders = W.read_orders(img, items, self.grid)
-        earlier, later = W.bar_may_hide(orders, self.grid)
-        if not earlier and not later:
-            self.hidden, self.bar_off = {}, 0.0
-            return True
-        self.log.say("訂單列可能還有看不到的單，滑過去看")
-        if earlier:
-            r = self._swipe_to_start(orders)
-            if r is None:
-                return None
-            img, items = r
+        # 不用「下一張應該在哪」去猜還有沒有單（漏讀一個 +N 就會猜錯）：
+        # 兩邊都真的滑到訂單列不動為止，才算全部看過
+        self.log.say("滑訂單列，左右兩邊都滑到底，把每張單看過一遍")
+        r = self._swipe_to_start(orders)
+        if r is None:
+            return None
+        img, items = r
         self.bar_off, seen = 0.0, {}
         for n in range(SWIPES_MAX + 1):
             got = self.probe_orders(img, items)
@@ -795,7 +792,8 @@ class Bot:
                 self.log.say("有一張可以交了，先交")
                 self.hidden = seen
                 return True
-            if not W.bar_may_hide(got, self.grid)[1] or n == SWIPES_MAX:
+            if n == SWIPES_MAX:
+                self.log.say(f"往右滑了 {SWIPES_MAX} 次還沒到底，後面可能還有單沒看到")
                 break
             r = self.swipe_bar(True)
             if r is None:
@@ -808,7 +806,8 @@ class Bot:
                 self.evidence("order", img, items, note="滑訂單列之後對不起來")
                 break
             if abs(dx) < 0.3 * self.grid.cw:
-                break                       # 滑到底了
+                self.log.line("  訂單列不動了，右邊到底")
+                break
             self.bar_off -= dx
         self.hidden = seen
         self.log.say(f"訂單列一共 {len(seen)} 張：" + "、".join(

@@ -737,6 +737,7 @@ class FakeGame:
         ya, yb = self.g.at(0, -2.2)[1], self.g.at(0, -0.5)[1]
         if a is None and ya <= p0[1] <= yb and ya <= p1[1] <= yb:     # 滑訂單列
             self.swipes += 1
+            self.drags -= 1                 # drags 只算棋盤上的拖曳，滑訂單列另外算
             self.scroll = min(max(self.scroll + (p0[0] - p1[0]), 0.0), self.max_scroll())
             if self.lose_after_swipe and self.swipes == 1:
                 self.lost = self.lose_after_swipe
@@ -1072,7 +1073,10 @@ check("Z：第一張截圖就失敗也打包、有通知",
 # W. 正常體力用完收工：沒有問題就不打包；乾跑一定打包（讓她傳回來對照）
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=0)
 log = run(game, "--no-generate", "--max-actions", "1")
-check("W：做滿動作數正常結束不打包", game.packed, {})
+# 滑訂單列的截圖每次都留（實機上滑得對不對還在確認），除此之外沒有問題畫面
+check("W：做滿動作數正常結束，只留滑訂單列的截圖",
+      {n.split("/")[1] for names in game.packed.values() for n in names},
+      {"run.log", "摘要.txt", "10_訂單列滑動"})
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
 log = run(game, "--dry-run")
 check("W：乾跑一定打包", len(game.packed), 1)
@@ -1183,6 +1187,12 @@ check("AM：連續生產 10 次都沒合成就停", ("體力可能在白花" in 
 game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
 log = run(game)
 check("AN：收工印出體力和家園幣", "這次花了 2 點體力生產，交了 1 張單，拿到 30 家園幣" in log, True)
+
+# AO. 畫面上看起來已經是全部的單（只有 1 張），也要左右都真的滑到不動才算看完
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
+log = run(game)
+check("AO：左邊、右邊各滑到不動", (game.swipes >= 2, "右邊到底" in log, "deliver+30" in game.events),
+      (True, True, True))
 
 print()
 if fails:
