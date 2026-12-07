@@ -532,6 +532,7 @@ class FakeGame:
         self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
         self.sel_changes_look = False   # 選取中的棋子外觀會變（選取框蓋住一部分）
         self.filter_uses, self.filter_left = 0, {}   # 海水過濾器點幾下就消失（0 = 不會）
+        self.real_max = None        # 遊戲裡家園幣、體力瓶真正的最高級（None = 跟表一樣）
         self.gift_after_free = False    # 領完免費體力會停在「恭喜獲得」，要點空白處才關
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
@@ -593,7 +594,11 @@ class FakeGame:
         else:
             p = self.board.get(self.selected)
         if p:
-            return [(f"{p[0]}（等級{p[1]}）", *self.g.at(2.0, 9.6), 1.0)]
+            out = [(f"{p[0]}（等級{p[1]}）", *self.g.at(2.0, 9.6), 1.0)]
+            k = wd.lookup(*p)
+            if k and k.kind == "use" and p[1] >= (self.real_max or k.max_level):
+                out.append(("點擊收集。該棋子處於最高等", *self.g.at(2.5, 9.95), 1.0))
+            return out
         return [("點擊棋子以在此處閱讀其詳細資訊", *self.g.at(3.0, 9.9), 1.0)]
 
     def ocr(self, img):
@@ -1268,6 +1273,17 @@ check("AS：自己合海水過濾器、用完再合、把水類的單交掉",
        wd.OBSERVED.get("#uses"), "沒反應" in reason(log)),
       (2, 1, True, True, {"玻璃": 3}, False))
 wd.OBSERVED.clear()
+
+# AT. 她的規則：家園幣、體力瓶合到最高等級才能用。以遊戲寫的「處於最高等級」為準
+game = FakeGame({(0, 0): ("一堆家園幣", 5), (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
+log = run(game)
+check("AT：遊戲說是最高等級的家園幣會收", "use 一堆家園幣" in game.events, True)
+game = FakeGame({(0, 0): ("一堆家園幣", 5), (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
+game.real_max = 6                           # 表寫 5 級最高，遊戲其實還能再合
+log = run(game)
+check("AT：遊戲沒說最高等級就不點來用，其他事照做",
+      ("use 一堆家園幣" in game.events, "先不用（留著繼續合）" in log, "deliver+30" in game.events),
+      (False, True, True))
 
 print()
 if fails:

@@ -246,6 +246,8 @@ class Bot:
         self.dry = 0              # 連續生產幾次都沒有合成或交單
         self.goal = None          # 上次說過的目標（訂單順序），換了才再說
         self.nosel = {}           # (r, c) -> 點了沒出現選取框的次數
+        self.last_info = None     # confirm 最後一次讀到的資訊列
+        self.nouse = set()        # 選起來看過、遊戲沒說「處於最高等級」的格子：不點來用
         self.taps_on = {}         # (r, c) -> 會用完的生產器（海水過濾器）這台已經點了幾下
         self.built = set()        # 這次自己合出來的那幾台（全新的，用完時的次數就是它能點幾次）
         self.blank = {}           # (r, c) -> 外觀：其實是空格（底圖有污漬被看成棋子），外觀沒變就不再點
@@ -561,6 +563,7 @@ class Bot:
         return todo
 
     def forget(self, rc):
+        self.nouse.discard(rc)
         self.pieces.pop(rc, None)
         self.sigs.pop(rc, None)
         self.guessed.discard(rc)
@@ -1003,6 +1006,13 @@ class Bot:
         if act.kind == "use":
             if not self.confirm(act.at):
                 return None
+            k = self.pieces[act.at].kind if act.at in self.pieces else None
+            if k is not None and k.kind == "use" and not self.last_info.max_level:
+                # 她的規則：家園幣、體力瓶這些要合到最高等級才能用。表上的「最高級」是抄來的，
+                # 以遊戲自己寫的「該棋子處於最高等級」為準，沒看到就不點
+                self.nouse.add(act.at)
+                self.log.say(f"{self.pieces[act.at].name} 下面沒寫「處於最高等級」，先不用（留著繼續合）")
+                return None
             before = self.empties()
             old = self.cells.get(act.at)
             if not self.tap_cell(act.at, act.why):
@@ -1039,7 +1049,7 @@ class Bot:
             if not self.tap_cell(rc, "先選取"):
                 return False
             time.sleep(SETTLE_TAP)
-        info = self.info_now(rc)
+        info = self.last_info = self.info_now(rc)
         if not info.name:
             self.selected, self.sel_known = None, False
         if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
@@ -1537,7 +1547,7 @@ def main(argv=None):
                          warehouse_full=bot.warehouse_full,
                          reward_waiting=W.reward_badge(img, bot.grid),
                          can_generate=bot.can_generate, selected=bot.selected,
-                         nomerge=bot.nomerge)
+                         nomerge=bot.nomerge, nouse=bot.nouse)
             if args.dry_run:
                 log.say(f"［乾跑］認得 {len(bot.pieces)} 個棋子，體力 {bot.energy}，"
                         f"訂單 {len(orders)} 張")

@@ -259,7 +259,8 @@ def _target_order(a, b, wood):
 
 
 def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
-         reward_waiting=False, can_generate=True, selected=None, nomerge=()):
+         reward_waiting=False, can_generate=True, selected=None, nomerge=(),
+         nouse=()):
     """回傳下一個動作。
 
     pieces：{(r, c): Piece}，只放認得出名字的棋子（還沒認的先別放）
@@ -285,7 +286,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
     # 2. 家園幣合到 5 級就收；終極體力瓶體力低才用
     for p in items.values():
         k = p.kind
-        if not p.movable or p.rc in reserved:
+        if not p.movable or p.rc in reserved or p.rc in nouse:
             continue
         if k.chain == "家園幣" and k.is_max:
             return Act("use", "一堆家園幣，點兩下收進帳", at=p.rc)
