@@ -180,3 +180,47 @@ def click_bg(win, px, py, scale=1.0, restore_cursor=True):
         except Exception:   # noqa: BLE001 — 舊版 macOS 沒有也不影響點擊
             pass
     return int(gx), int(gy)
+
+
+def drag(win, p0, p1, scale=1.0, steps=14, duration=0.35, hold=0.08,
+         restore_cursor=True):
+    """從 p0 拖到 p1（截圖像素座標），合成棋子、把棋子拖進倉庫都靠它。
+
+    跟 click_bg 一樣走全域 CGEventPost，遊戲不用在前景。
+    按下 → 一路送「拖曳中」事件 → 放開。只送起點和終點的話，
+    很多遊戲會當成點兩下而不是拖曳，所以中間要有路徑。
+    落點常跑掉時（她用 AI 操作時遇過），把 duration 拉長、steps 加多。
+    整段大約 duration + 0.2 秒，期間游標會被借走，結束後放回原位。
+    """
+    before = cursor_pos() if restore_cursor else None
+
+    def glob(p):
+        return (win["x"] + p[0] / scale, win["y"] + p[1] / scale)
+
+    (ax, ay), (bx, by) = glob(p0), glob(p1)
+
+    def post(kind, x, y):
+        ev = Quartz.CGEventCreateMouseEvent(
+            None, kind, Quartz.CGPointMake(x, y), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, 1)
+        Quartz.CGEventPost(Quartz.kCGSessionEventTap, ev)
+
+    post(Quartz.kCGEventMouseMoved, ax, ay)
+    time.sleep(0.02)
+    post(Quartz.kCGEventLeftMouseDown, ax, ay)
+    time.sleep(hold)
+    for i in range(1, steps + 1):
+        t = i / steps
+        t = t * t * (3 - 2 * t)                 # 起步和收尾慢一點，比較像手指
+        post(Quartz.kCGEventLeftMouseDragged, ax + (bx - ax) * t, ay + (by - ay) * t)
+        time.sleep(duration / steps)
+    time.sleep(hold)
+    post(Quartz.kCGEventLeftMouseUp, bx, by)
+    time.sleep(0.03)
+    if before is not None:
+        Quartz.CGWarpMouseCursorPosition(before)
+        try:
+            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+        except Exception:   # noqa: BLE001
+            pass
+    return (int(ax), int(ay)), (int(bx), int(by))

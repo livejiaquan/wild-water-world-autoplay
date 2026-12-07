@@ -1,0 +1,450 @@
+"""家園工坊：看懂畫面（棋盤格子、選取資訊列、訂單列、彈窗），不做任何點擊。
+
+畫面上所有東西都跟著棋盤一起縮放，所以位置一律用「棋盤格子」當單位：
+先找到 7×9 的棋盤，其他按鈕（倉庫、訂單、完成、彈窗的 ✕）都用格子寬度換算。
+這些相對位置是從女友錄的四段影片量出來的（720 寬的畫面，格子約 69 像素）。
+
+棋盤怎麼找：空格是淺藍、深藍交錯的棋盤格，兩種藍的交界就是格線。
+收集所有「淺藍↔深藍」交界的位置，找出等間距的那組線，就是格子大小和位置。
+找不到（例如棋盤快滿、彈窗把畫面變暗）就沿用上一次找到的位置。
+"""
+import re
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+import workshop_data as wd
+
+COLS, ROWS = 7, 9
+
+# 以下都是「格子」單位，原點在棋盤左上角，從錄影量出來的
+CELL_ASPECT = 68.3 / 69.1           # 格子高 ÷ 寬
+WAREHOUSE_AT = (0.08, 10.43)        # 左下「倉庫」按鈕（字的位置）
+HOME_AT = (6.74, 10.43)             # 右下「家園」按鈕，絕對不點
+INFO_BAR = (0.5, 9.25, 6.0, 10.35)  # 下方選取資訊列（名稱、說明、刪除鈕）
+DELETE_BTN = (5.3, 9.3, 6.6, 10.2)  # 資訊列右邊的刪除／賣出鈕，絕對不點
+ORDER_BAND = (-1.75, -0.55)         # 訂單列：+N 獎勵到托盤底
+REWARD_BOX_AT = (0.02, -1.30)       # 訂單列最左邊的獎勵區箱子
+ENERGY_BAND = (-3.4, -2.7)          # 最上面一排：體力、家園幣、鑽石
+POPUP_CLOSE = (7.05, -1.45)         # 圖鑑／倉庫彈窗右上角的 ✕
+
+
+@dataclass
+class Grid:
+    x0: float
+    y0: float
+    cw: float
+    ch: float
+
+    def center(self, r, c):
+        return (int(round(self.x0 + (c + 0.5) * self.cw)),
+                int(round(self.y0 + (r + 0.5) * self.ch)))
+
+    def rect(self, r, c, inset=0.0):
+        xa = self.x0 + (c + inset) * self.cw
+        ya = self.y0 + (r + inset) * self.ch
+        xb = self.x0 + (c + 1 - inset) * self.cw
+        yb = self.y0 + (r + 1 - inset) * self.ch
+        return int(xa), int(ya), int(xb), int(yb)
+
+    def at(self, u, v):
+        """格子單位 → 像素（u 往右、v 往下，都以格子寬度為單位）。"""
+        return int(round(self.x0 + u * self.cw)), int(round(self.y0 + v * self.cw))
+
+    def to_cell(self, x, y):
+        c = int((x - self.x0) // self.cw)
+        r = int((y - self.y0) // self.ch)
+        if 0 <= r < ROWS and 0 <= c < COLS:
+            return r, c
+        return None
+
+    def box(self, u0, v0, u1, v1):
+        xa, ya = self.at(u0, v0)
+        xb, yb = self.at(u1, v1)
+        return xa, ya, xb, yb
+
+
+# ---------------------------------------------------------------- 找棋盤
+def content_rect(img):
+    """去掉錄影兩側的黑邊，回傳遊戲畫面 (x0, y0, x1, y1)。Mac 截圖本來就沒有黑邊。"""
+    g = img.max(axis=2)
+
+    def longest(flags):
+        best, start = (0, len(flags)), None
+        for i, f in enumerate(list(flags) + [False]):
+            if f and start is None:
+                start = i
+            elif not f and start is not None:
+                if i - start > best[1] - best[0] or best == (0, len(flags)):
+                    best = (start, i)
+                start = None
+        return best
+
+    # 錄影的黑邊外面還有一圈圓角邊框，所以取「最長的一段亮欄」
+    x0, x1 = longest((np.median(g, axis=0) > 40))
+    y0, y1 = longest((np.median(g[:, x0:x1], axis=1) > 40))
+    if x1 - x0 < 50 or y1 - y0 < 50:
+        return 0, 0, img.shape[1], img.shape[0]
+    return int(x0), int(y0), int(x1), int(y1)
+
+
+def board_blue(img):
+    """空格的兩種藍。回傳 (是棋盤藍的遮罩, 亮度值 G+R)。"""
+    b, g, r = (img[..., i].astype(np.int16) for i in range(3))
+    mask = (b > 185) & (b - r > 85) & (b - g > 40) & (g > 120)
+    return mask, g + r
+
+
+def _transitions(mask, lum, axis, thr):
+    """沿某個方向找「淺藍↔深藍」交界。兩邊各 5 像素都要是同一種藍。"""
+    if axis == 1:
+        mask, lum = mask.T, lum.T
+    lab = np.where(lum > thr, 1, -1) * mask
+    k = 5
+    # 每個位置左邊 k 格、右邊 k 格是否都是同一種
+    n = lab.shape[1]
+    left = np.zeros_like(lab, dtype=np.int16)
+    right = np.zeros_like(lab, dtype=np.int16)
+    cs = np.cumsum(np.pad(lab, ((0, 0), (1, 0))), axis=1)
+    idx = np.arange(k, n - k)
+    left[:, idx] = cs[:, idx] - cs[:, idx - k]
+    right[:, idx] = cs[:, idx + k] - cs[:, idx]
+    hit = ((left == k) & (right == -k)) | ((left == -k) & (right == k))
+    return np.nonzero(hit)[1]
+
+
+def _comb(pos, s_lo, s_hi, step=0.25):
+    """在一堆交界位置裡找等間距的格線：回傳 (間距, 相位, 命中數)。"""
+    if len(pos) < 20:
+        return None
+    pos = pos.astype(np.float64)
+    best = None
+    for s in np.arange(s_lo, s_hi, step):
+        ph = np.mod(pos, s)
+        hist, edges = np.histogram(ph, bins=int(s * 2), range=(0, s))
+        # 環狀平滑，容許 ±1.5 像素
+        sm = hist + np.roll(hist, 1) + np.roll(hist, -1) + np.roll(hist, 2) + np.roll(hist, -2)
+        i = int(np.argmax(sm))
+        score = sm[i] / len(pos)
+        if best is None or score > best[2]:
+            best = (s, (edges[i] + edges[i + 1]) / 2, score)
+    # 用落在格線 ±3 像素內的交界點做直線擬合，修正間距的小誤差（9 格累積起來會差好幾像素）
+    s, ph, score = best
+    k = np.round((pos - ph) / s)
+    near = np.abs(pos - (ph + k * s)) <= 3
+    if near.sum() >= 10 and len(np.unique(k[near])) >= 3:
+        s, ph = np.polyfit(k[near], pos[near], 1)
+    return float(s), float(ph), float(score)
+
+
+def find_grid(img, items=None):
+    """找 7×9 棋盤。items 是整張圖的 OCR 結果，用「倉庫」字樣定上下位置。"""
+    cx0, cy0, cx1, cy1 = content_rect(img)
+    wc = cx1 - cx0
+    s0 = 0.1234 * wc                         # 錄影量到：格寬 ≈ 畫面寬 × 0.1234
+    mask, lum = board_blue(img)
+    if mask.sum() < 30 * s0 * s0 * 0.3:      # 看得到的空格太少
+        return None
+    vals = lum[mask]
+    thr = float(np.median(vals))
+    lo, hi = vals[vals <= thr], vals[vals > thr]
+    if len(lo) and len(hi):
+        thr = (float(lo.mean()) + float(hi.mean())) / 2
+    xs = _transitions(mask, lum, 0, thr)
+    ys = _transitions(mask, lum, 1, thr)
+    fx = _comb(xs, s0 * 0.9, s0 * 1.1)
+    fy = _comb(ys, s0 * 0.85, s0 * 1.08)
+    if not fx or not fy or fx[2] < 0.3 or fy[2] < 0.3:
+        return None
+    cw, ph_x, _ = fx
+    ch, ph_y, _ = fy
+    # 左右：棋盤置中
+    want_x = (cx0 + cx1) / 2 - 3.5 * cw
+    x0 = ph_x + round((want_x - ph_x) / cw) * cw
+    # 上下：「倉庫」字在棋盤底下 1.5 格；沒讀到就用畫面比例估
+    wy = None
+    for t, x, y, *_ in items or ():
+        if t.strip() in ("倉庫", "仓库") and x < (cx0 + cx1) / 2:
+            wy = y - (WAREHOUSE_AT[1] * cw)
+            break
+    if wy is None:
+        wy = cy0 + 0.2375 * (wc / 0.56)
+    y0 = ph_y + round((wy - ph_y) / ch) * ch
+    return Grid(float(x0), float(y0), float(cw), float(ch))
+
+
+# ---------------------------------------------------------------- 格子內容
+@dataclass
+class Cell:
+    r: int
+    c: int
+    kind: str              # empty 空格、wood 木板（鎖住）、web 蜘蛛網（半鎖，只能當合成目標）、piece 棋子
+    gen: bool = False      # 右下角有閃電：生產器
+    tick: bool = False     # 左下角綠勾：訂單要的而且已經有了
+    sel: bool = False      # 青色框：目前選取中
+    sig: np.ndarray = None  # 外觀特徵，用來判斷是不是同一種棋子
+
+    @property
+    def rc(self):
+        return self.r, self.c
+
+
+def _hsv_frac(hsv, h0, h1, s0, s1, v0, v1):
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    return float(((h >= h0) & (h <= h1) & (s >= s0) & (s <= s1) & (v >= v0) & (v <= v1)).mean())
+
+
+def signature(crop):
+    """棋子外觀特徵：去掉藍色背景後的顏色分布 + 8×8 縮圖。
+
+    棋子有待機動畫（會輕微縮放、冒星星），所以只比大致外觀。
+    """
+    mask, _ = board_blue(crop)
+    fg = ~mask
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    m8 = fg.astype(np.uint8) * 255
+    hist = cv2.calcHist([hsv], [0, 1], m8, [18, 4], [0, 180, 0, 256]).flatten()
+    hist /= max(hist.sum(), 1.0)
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g[mask] = 0
+    small = cv2.resize(g, (8, 8), interpolation=cv2.INTER_AREA).flatten()
+    small /= max(np.linalg.norm(small), 1.0)
+    return np.concatenate([hist * 2.0, small]).astype(np.float32)
+
+
+def sig_dist(a, b):
+    if a is None or b is None:
+        return 9.0
+    return float(np.abs(a - b).sum())
+
+
+def _cyan_corners(hsv):
+    """選取框：四個角都有亮青色的括號。框比格子大一點，會跨到隔壁格的
+    一兩個角，所以要四個角裡至少三個有才算。回傳有幾個角是青色的。"""
+    n = hsv.shape[0]
+    q = max(int(n * .2), 2)
+    corners = [hsv[:q, :q], hsv[:q, -q:], hsv[-q:, :q], hsv[-q:, -q:]]
+    return sum(float(((k[..., 0] >= 80) & (k[..., 0] <= 100) & (k[..., 1] > 60)
+                      & (k[..., 2] > 200)).mean()) > 0.04 for k in corners)
+
+
+def is_selected(img, grid, rc):
+    """這一格現在是不是選取中。點完棋子用來確認真的點到了，
+    不然下方資訊列顯示的還是上一個選取的東西。"""
+    xa, ya, xb, yb = grid.rect(*rc, inset=0.05)
+    crop = img[max(ya, 0):yb, max(xa, 0):xb]
+    if crop.size == 0:
+        return False
+    return _cyan_corners(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)) >= 3
+
+
+def read_cells(img, grid):
+    hsv_all = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    cells = []
+    for r in range(ROWS):
+        for c in range(COLS):
+            xa, ya, xb, yb = grid.rect(r, c, inset=0.05)
+            crop = img[ya:yb, xa:xb]
+            hsv = hsv_all[ya:yb, xa:xb]
+            if crop.size == 0:
+                cells.append(Cell(r, c, "wood"))
+                continue
+            mask, _ = board_blue(crop)
+            blue = float(mask.mean())
+            n, m = hsv.shape[:2]
+            wood = _hsv_frac(hsv, 10, 40, 25, 120, 90, 210)
+            yy, xx = np.mgrid[0:n, 0:m]
+            ll = (yy - xx) > n * 0.15                        # 左下三角
+            white = (hsv[..., 1] < 45) & (hsv[..., 2] > 200)
+            web_lines = float((white & ll).sum()) / max(int(ll.sum()), 1)
+            br = hsv[int(n * .6):, int(m * .6):]
+            bolt = _hsv_frac(br, 20, 34, 150, 255, 200, 255)
+            bl = hsv[int(n * .55):, :int(m * .45)]
+            tick = _hsv_frac(bl, 45, 80, 140, 255, 150, 255)
+            cyan = _cyan_corners(hsv)
+            if blue > 0.93:
+                kind = "empty"
+            elif blue < 0.08 and wood > 0.5:
+                kind = "wood"
+            elif wood > 0.15 and web_lines > 0.05:
+                kind = "web"
+            else:
+                kind = "piece"
+            cell = Cell(r, c, kind, gen=bolt > 0.12, tick=tick > 0.08, sel=cyan >= 3)
+            if kind in ("piece", "web"):
+                cell.sig = signature(img[ya:yb, xa:xb])
+            cells.append(cell)
+    return cells
+
+
+# ---------------------------------------------------------------- 文字
+NAME_RE = re.compile(r"^(.+?)\s*[（(｛{\[［]\s*等\s*[級级經]?\s*(\d{1,2})")
+LEVEL_RE = re.compile(r"^等\s*[級级]\s*(\d{1,2})$")
+
+
+@dataclass
+class Info:
+    """下方資訊列：目前選了什麼。"""
+    name: str = None
+    level: int = None
+    none: bool = False         # 「點擊棋子以在此處閱讀其詳細資訊」：什麼都沒選
+    producer: bool = False     # 「點擊以生成新棋子」：點它會出東西（生產器、箱子、瓶子）
+    max_level: bool = False    # 「已達最高等級」
+
+    @property
+    def kind(self):
+        return wd.lookup(self.name, self.level) if self.name else None
+
+
+def _in(box, x, y):
+    return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def read_info(items, grid):
+    box = grid.box(*INFO_BAR)
+    info = Info()
+    for t, x, y, *_ in items:
+        if not _in(box, x, y):
+            continue
+        t = t.strip()
+        m = NAME_RE.match(t)
+        if m and info.name is None:
+            info.name, info.level = m.group(1).strip(), int(m.group(2))
+        if "點擊棋子" in t or "详细资讯" in t or "詳細資訊" in t:
+            info.none = True
+        if "生成新棋子" in t:
+            info.producer = True
+        if "最高等" in t:
+            info.max_level = True
+    return info
+
+
+@dataclass
+class Popup:
+    """圖鑑彈窗（點棋子的「!」或訂單上的東西會跳）或倉庫。"""
+    kind: str                  # chain 物品圖鑑、gen 生產器／箱子圖鑑、warehouse 倉庫
+    title: str = None
+    level: int = None
+    close_at: tuple = None
+
+
+def read_popup(items, grid):
+    lvl = None
+    has_from = has_make = has_more = False
+    title = None
+    for t, x, y, *_ in items:
+        t = t.strip()
+        m = LEVEL_RE.match(t)
+        if m and grid.at(0, -1.2)[1] < y < grid.at(0, -0.3)[1]:
+            lvl = (int(m.group(1)), x, y)
+        if t == "產自" or t == "产自":
+            has_from = True
+        if t == "可生成":
+            has_make = True
+        # 倉庫：「增加格子」常被讀錯（錄影裡讀成「塯加楁」），
+        # 所以標題「倉庫」出現在棋盤上方也算（下面那顆倉庫按鈕在棋盤下方）
+        if "增加格子" in t or (t == "倉庫" and y < grid.y0):
+            has_more = True
+    close = grid.at(*POPUP_CLOSE)
+    if has_more:
+        return Popup("warehouse", title="倉庫", close_at=close)
+    if lvl is None:
+        return None
+    # 標題在「等級N」正上方約 0.85 格
+    ty = lvl[2] - 0.85 * grid.cw
+    cands = [(abs(y - ty) + abs(x - lvl[1]) * 0.3, t.strip()) for t, x, y, *_ in items
+             if abs(y - ty) < 0.45 * grid.cw and abs(x - lvl[1]) < 2.5 * grid.cw
+             and t.strip() and not LEVEL_RE.match(t.strip())]
+    if cands:
+        title = min(cands)[1]
+    kind = "chain" if has_from else ("gen" if has_make else "chain")
+    return Popup(kind, title=title, level=lvl[0], close_at=close)
+
+
+def find_text(items, *words, box=None):
+    for t, x, y, *_ in items:
+        s = t.strip()
+        if any(w == s or (len(w) > 1 and w in s) for w in words):
+            if box is None or _in(box, x, y):
+                return x, y
+    return None
+
+
+def read_energy(items, grid):
+    """最上面一排第一個數字就是體力（數字左邊是閃電）。"""
+    ya, yb = grid.at(0, ENERGY_BAND[0])[1], grid.at(0, ENERGY_BAND[1])[1]
+    nums = sorted((x, t.strip()) for t, x, y, *_ in items
+                  if ya <= y <= yb and re.fullmatch(r"\d{1,3}", t.strip()))
+    xa = grid.at(-0.2, 0)[0]
+    xb = grid.at(2.0, 0)[0]
+    for x, t in nums:
+        if xa <= x <= xb:
+            return int(t)
+    return None
+
+
+def reward_badge(img, grid):
+    """訂單列最左邊的獎勵區箱子上有沒有紅色數字（有東西可以拿）。
+
+    錄影 18 張：有紅點的 0.039–0.041，訂單列捲走、看不到箱子的 0.000–0.002。
+    """
+    xa, ya, xb, yb = grid.box(-0.3, -2.0, 0.9, -0.9)
+    crop = img[max(ya, 0):max(yb, 0), max(xa, 0):max(xb, 0)]
+    if crop.size == 0:
+        return False
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    return _hsv_frac(hsv, 160, 180, 150, 255, 150, 255) \
+        + _hsv_frac(hsv, 0, 8, 150, 255, 150, 255) > 0.015
+
+
+# ---------------------------------------------------------------- 訂單列
+REWARD_RE = re.compile(r"^[+＋](\d{1,3})$")
+
+
+def tray_span(px, u):
+    """獎勵字中心 x → 托盤左右邊界。托盤寬約 2.25 格，右緣在獎勵字右邊 0.3 格。
+
+    試過用托盤的顏色找邊界，但綠勾、物品陰影會把邊緣切斷，量出來忽長忽短；
+    固定比例在四段錄影的每張訂單上誤差都在 0.1 格以內。
+    """
+    b = px + 0.3 * u
+    return int(b - 2.25 * u), int(b)
+
+
+def slot_guesses(tray, py, u):
+    """托盤上可能放物品的位置：一樣東西在正中間，兩樣在 30% 和 65%。
+
+    直接用畫面找物品的邊界不可靠（漁夫帽這種淡色的東西跟托盤分不開），
+    所以程式會依序點這幾個位置，看跳出的圖鑑名字決定訂單要什麼。
+    """
+    if tray is None:
+        return []
+    a, b = tray
+    y = int(py + 0.45 * u)
+    return [(int(a + f * (b - a)), y) for f in (0.30, 0.65, 0.5)]
+
+
+def read_orders(img, items, grid):
+    """看得到的訂單：獎勵 +N、托盤上的物品位置、綠勾、完成按鈕。
+
+    要知道每樣東西的名字和等級，得點那個圖示看圖鑑，這裡不做。
+    """
+    ya, yb = grid.at(0, ORDER_BAND[0])[1], grid.at(0, ORDER_BAND[1])[1]
+    orders = []
+    for t, x, y, *_ in items:
+        m = REWARD_RE.match(t.strip())
+        if not m or not (ya <= y <= yb):
+            continue
+        o = wd.Order(reward=int(m.group(1)), x=x)
+        o.tray = tray_span(x, grid.cw)
+        o.slots = slot_guesses(o.tray, y, grid.cw)
+        orders.append(o)
+    # 「完成」按鈕歸給它正下方那張訂單
+    for t, x, y, *_ in items:
+        if t.strip() == "完成" and ya - 0.3 * grid.cw <= y <= yb:
+            best = min(orders, key=lambda o: abs(o.x - 0.9 * grid.cw - x), default=None)
+            if best is not None:
+                best.done_at = (x, y)
+    orders.sort(key=lambda o: o.x)
+    return orders
