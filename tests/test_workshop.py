@@ -112,6 +112,21 @@ for pop, base, want in [("chain_popup", "fish_selected", ("chain", "生魚片", 
                         ("warehouse_full_toast", "idle", ("warehouse", "倉庫", None))]:
     p = W.read_popup(load(pop)[1], grid_of(base))
     check(f"{pop}：彈窗", (p.kind, p.title, p.level) if p else None, want)
+# 她的 Mac：海水過濾器左下皇冠、右下閃電蓋住選取框兩個角，只看得到 2 個角也要算選取；
+# 別格被選取時，旁邊沾到 2 個角的不能算
+for n in ("mac_filter_sel_a", "mac_filter_sel_b"):
+    img, items = load(n)
+    g = W.find_grid(img, items)
+    check(f"{n}：海水過濾器 2 個角也算選取", (W.is_selected(img, g, (5, 5)),
+          [c.rc for c in W.read_cells(img, g) if c.sel]), (True, [(5, 5)]))
+for n, rc, nb in (("fish_selected", (5, 3), (5, 4)), ("gen_selected", (6, 2), (6, 3)),
+                  ("piggy_selected", (4, 1), (4, 2))):
+    img, items = load(n)
+    g = W.find_grid(img, items)
+    check(f"{n}：隔壁沾到 2 個角的不算選取", (W.is_selected(img, g, rc), W.is_selected(img, g, nb)),
+          (True, False))
+check("舊布 = 布鏈 1 級", (wd.lookup("舊布", 1).chain, wd.lookup("舊布", 1).level), ("布", 1))
+
 check("棋盤已滿的提示讀得到", W.find_text(load("board_full_toast")[1], "棋盤已滿") is not None, True)
 
 # 外觀特徵：同一種棋子要比不同種的近，門檻 SIG_SAME 要夾在中間
@@ -452,6 +467,7 @@ class FakeGame:
         self.lose_after_swipe = 0   # 滑完訂單列後，接下來幾張畫面找不到棋盤（掃到一半被打斷）
         self.stale_reads = 0        # 選了新的格子後，資訊列前幾次讀到的還是上一個東西
         self.appear_selected = False  # 冒出來的棋子直接是選取狀態
+        self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
 
@@ -655,7 +671,7 @@ class FakeGame:
                 self.toast = True
                 return
             chain = wd.PRODUCES[k.chain][0][0]
-            self.board[spot] = (wd.chain_names(chain)[0], 1)
+            self.board[spot] = self.gen_output or (wd.chain_names(chain)[0], 1)
             self.energy -= 1
             self.events.append("produce")
         elif k.kind == "use":
@@ -1090,6 +1106,13 @@ game.appear = [(1, (0, 1), ("一疊家園幣", 4))]
 game.stale_reads = 1
 log = run(game, "--no-generate", "--max-actions", "3")
 check("AJ：資訊列慢一步也不會把一疊當成大量拖去合", game.drags, 0)
+
+# AK. 生產器一直生出表上查不到的東西（她第一次正式跑的「舊布」）：累積 4 個就停，不要生到棋盤塞滿
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=50)
+game.gen_output = ("怪東西", 1)
+log = run(game, "--max-actions", "30")
+check("AK：生出 4 個不認得的就停", ("表上查不到的「怪東西」" in reason(log),
+      game.events.count("produce") <= 5), (True, True))
 
 print()
 if fails:

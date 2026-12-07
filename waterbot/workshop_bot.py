@@ -29,6 +29,7 @@ import os
 import signal
 import time
 import urllib.request
+from collections import Counter
 from datetime import datetime, timedelta
 
 import cv2
@@ -51,6 +52,7 @@ PAUSE_FILE = os.path.join(HERE, "PAUSE")
 NTFY_FILE = os.path.join(HERE, "ntfy_topic.txt")   # 手機通知的頻道名稱（自己建，不進 git）
 
 SETTLE_TAP = 0.45       # 點完等畫面反應
+UNKNOWN_SAME = 4        # 同一種表上查不到的東西累積幾個就停（多半是台版名字跟表不一樣）
 INFO_WAIT = 1.2         # 點完沒看到選取框或名字，最多再等這麼久
 SWIPE_V = -1.75         # 滑訂單列的高度（格）：角色身上，避開最上面一排、托盤和右上角購物車
 SWIPE_U = (5.8, 1.3)    # 一次滑 4.5 格（不到一個畫面寬，前後兩張畫面一定有同一張訂單可以對齊）
@@ -1318,6 +1320,15 @@ def main(argv=None):
             orders = bot.probe_orders(img, items)
             if orders is None or bot.layout_id != lid:
                 continue                        # 圖鑑沒關掉、或版面變了：重新看畫面
+            odd = Counter(p.name for p in bot.pieces.values() if p.kind is None and not p.gen)
+            if odd and odd.most_common(1)[0][1] >= UNKNOWN_SAME:
+                # 她第一次正式跑：線團生出的「舊布」表上沒有，認不出能合，一直生到棋盤塞滿
+                name, n = odd.most_common(1)[0]
+                note = f"棋盤上有 {n} 個表上查不到的「{name}」，不知道能不能合，先停下來"
+                bot.evidence("unknown", img, items, note=note, force=True)
+                notify("工坊停下來了", note)
+                reason = note
+                break
             bot.check_quantities(orders)        # 只看畫面上的（看不到的單本來就不會有「完成」）
             orders = bot.with_hidden(orders)
             alloc, _ = P.allocate(orders, P.items_of(bot.pieces))

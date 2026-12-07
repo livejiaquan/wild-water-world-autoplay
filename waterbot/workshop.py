@@ -339,19 +339,37 @@ def _cyan_corners(hsv):
                       & (k[..., 2] > 200)).mean()) > 0.04 for k in corners)
 
 
-def is_selected(img, grid, rc):
-    """這一格現在是不是選取中。點完棋子用來確認真的點到了，
-    不然下方資訊列顯示的還是上一個選取的東西。"""
+def _corners_at(img, grid, rc):
     xa, ya, xb, yb = grid.rect(*rc, inset=0.05)
     crop = img[max(ya, 0):yb, max(xa, 0):xb]
     if crop.size == 0:
+        return 0
+    return _cyan_corners(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+
+
+def is_selected(img, grid, rc):
+    """這一格現在是不是選取中。點完棋子用來確認真的點到了，
+    不然下方資訊列顯示的還是上一個選取的東西。
+
+    平常要 3 個角以上。只看到 2 個角時（她的海水過濾器：左下皇冠、右下閃電把角蓋住），
+    旁邊 8 格都沒有 3 個角以上的才算 —— 隔壁格被選取時，框只會沾到這格 1–2 個角，
+    而那個隔壁格自己一定有 3 個角以上（錄影和她的截圖都是）。
+    """
+    n = _corners_at(img, grid, rc)
+    if n >= 3:
+        return True
+    if n < 2:
         return False
-    return _cyan_corners(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)) >= 3
+    r, c = rc
+    return not any(_corners_at(img, grid, (r + dr, c + dc)) >= 3
+                   for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                   if (dr or dc) and 0 <= r + dr < ROWS and 0 <= c + dc < COLS)
 
 
 def read_cells(img, grid):
     hsv_all = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     cells = []
+    twos = []
     for r in range(ROWS):
         for c in range(COLS):
             xa, ya, xb, yb = grid.rect(r, c, inset=0.05)
@@ -385,6 +403,11 @@ def read_cells(img, grid):
             if kind in ("piece", "web"):
                 cell.sig = signature(img[ya:yb, xa:xb])
             cells.append(cell)
+            if cyan == 2:
+                twos.append(cell)
+    # 整個棋盤都沒有 3 個角以上的，只有一格看得到 2 個角：角被皇冠、閃電蓋住的選取（見 is_selected）
+    if len(twos) == 1 and not any(c.sel for c in cells):
+        twos[0].sel = True
     return cells
 
 
