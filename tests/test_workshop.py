@@ -509,6 +509,7 @@ class FakeGame:
         self.stale_reads = 0        # 選了新的格子後，資訊列前幾次讀到的還是上一個東西
         self.appear_selected = False  # 冒出來的棋子直接是選取狀態
         self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
+        self.sel_changes_look = False   # 選取中的棋子外觀會變（選取框蓋住一部分）
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
@@ -630,7 +631,9 @@ class FakeGame:
                     out.append(W.Cell(r, c, "web" if rc in self.webs else "piece",
                                       gen=bool(k and k.kind == "gen"),
                                       sel=rc == self.selected and not self.hide_sel,
-                                      sig=sigvec(*self.look_alike.get((n, lv), (n, lv)))))
+                                      sig=sigvec(*(("選取框蓋住的樣子", r * 7 + c)
+                                                   if self.sel_changes_look and (r, c) == self.selected
+                                                   else self.look_alike.get((n, lv), (n, lv))))))
                 else:
                     out.append(W.Cell(r, c, "empty"))
         return out
@@ -1192,6 +1195,17 @@ check("AN：收工印出體力和家園幣", "這次花了 2 點體力生產，�
 game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=2)
 log = run(game)
 check("AO：左邊、右邊各滑到不動", (game.swipes >= 2, "右邊到底" in log, "deliver+30" in game.events),
+      (True, True, True))
+
+# AP. 長得像的兩種東西（她 12/8：魚丸被猜成衣服、衣服被猜成粗紙，777 次卡在同一步）：
+#     確認過名字的棋子，選取框讓外觀變了也不能再猜回去
+game = FakeGame({(0, 0): ("長繩", 2), (4, 3): ("魚桶", 4)}, [(30, [("魚餅", 3)])], energy=6)
+game.look_alike = {("生魚片", 2): ("長繩", 2)}
+game.sel_changes_look = True
+game.appear = [(1, (0, 1), ("生魚片", 2)), (1, (0, 2), ("生魚片", 2))]
+log = run(game, "--no-generate", "--max-actions", "12")
+check("AP：認錯最多各一次，之後照常合成交單",
+      (log.count("原本以為是") <= 2, "merge 魚餅" in game.events, "deliver+30" in game.events),
       (True, True, True))
 
 print()

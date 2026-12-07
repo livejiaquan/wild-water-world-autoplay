@@ -649,7 +649,9 @@ def read_orders(img, items, grid):
         o.tray = tray_span(x, grid.cw)
         o.sig = tray_sig(img, o.tray, y, grid.cw)
         # 訂單列捲到一半、托盤被視窗邊緣切掉的，不點（猜的位置可能在視窗外面）
-        if o.tray[0] >= 0 and o.tray[1] <= img.shape[1]:
+        # （視窗左右有黑邊，要用遊戲畫面的邊緣算，不是視窗的）
+        left, right = grid.at(BAR_EDGE[0], 0)[0], grid.at(BAR_EDGE[1], 0)[0]
+        if o.tray[0] >= max(left, 0) and o.tray[1] <= min(right, img.shape[1]):
             o.slots = slot_guesses(o.tray, y, grid.cw)
         orders.append(o)
     # 「完成」按鈕歸給它正下方那張訂單

@@ -241,6 +241,7 @@ class Bot:
         self.nomerge = set()      # 表上沒有、試過拖在一起也合不起來的 (名字, 等級)
         self.born = {}            # (r, c) -> 剛生出來、還沒認的棋子是哪種生產器生的
         self.dry = 0              # 連續生產幾次都沒有合成或交單
+        self.goal = None          # 上次說過的目標（訂單順序），換了才再說
         self.coins = 0            # 這次交單拿到的家園幣
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
@@ -525,7 +526,11 @@ class Bot:
                 self.forget(c.rc)
                 continue
             p = self.pieces.get(c.rc)
-            if p is not None and W.sig_dist(self.sigs.get(c.rc), c.sig) < SIG_SAME:
+            # 讀過名字的棋子（不是用外觀猜的）：格子沒空過就還是它。外觀會因為選取框、
+            # 動畫變很多，以前這時候改用外觀猜，把魚丸猜成衣服、衣服猜成粗紙，
+            # 確認完下一輪又猜錯，整晚卡在同一步（她 12/8 那次 777 次）。
+            if p is not None and (c.rc not in self.guessed or
+                                  W.sig_dist(self.sigs.get(c.rc), c.sig) < SIG_SAME):
                 p.web = c.kind == "web"
                 continue
             hit = self._from_cache(c.sig)
@@ -573,6 +578,21 @@ class Bot:
             save_json(NAMES_FILE, known)
         except OSError as e:
             self.log.line(f"  [記名字失敗] {e}")
+
+    def announce(self, orders):
+        """目標換了就說一次：現在在做哪張單、還差多少體力、後面排哪幾張。"""
+        gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
+        ranked, _, _ = P.schedule(orders, P.items_of(self.pieces), gens)
+        todo = [(c, o) for _, c, o in ranked if c is not None and c > 0]
+        key = tuple(self.order_key(o) for _, o in todo)
+        if not todo or key == self.goal:
+            return
+        self.goal = key
+        cost, o = todo[0]
+        what = "、".join(f"{n.name}（{n.level}級）" for n in o.needs) or "還沒讀到內容"
+        self.log.say(f"目前的目標：訂單 +{o.reward}（{what}），大約還要 {cost:.0f} 點體力"
+                     + ("；之後依序：" + " → ".join(f"+{x.reward}" for _, x in todo[1:])
+                        if len(todo) > 1 else ""))
 
     def settle_born(self):
         """剛生出來的棋子認出來了：記下這種生產器實際生了什麼（估體力用）。"""
@@ -992,7 +1012,9 @@ class Bot:
             return True
         self.log.say(f"{rc} 原本以為是 {p.name if p else '?'}，"
                      f"下面寫的是 {info.name}（等級{info.level}），這次先不點")
-        self.cache = [e for e in self.cache if e[0] is not self.sigs.get(rc)]
+        if info.name and self.sigs.get(rc) is not None:
+            # 把這個外觀記成讀到的名字：之後長得最像的就是它，不會再猜成原本那個
+            self.cache.append((self.sigs[rc], info.name, info.level))
         if info.name:
             self.pieces[rc] = P.Piece(rc, info.name, info.level, web=bool(p and p.web),
                                       gen=bool(p and p.gen) or self._is_gen(info.name, info.level))
@@ -1367,6 +1389,7 @@ def main(argv=None):
                 if not busy_said:
                     log.line("有人在用滑鼠或鍵盤，等停手再繼續")
                     busy_said = True
+                    bot.guessed.update(bot.pieces)  # 她可能自己動了棋子：之後要用到的先重新確認
                 time.sleep(0.5)
                 continue
             busy_said = False
@@ -1445,6 +1468,7 @@ def main(argv=None):
                 continue
             empties = [rc for rc, c in bot.cells.items() if c.kind == "empty"]
             wood = {rc for rc, c in bot.cells.items() if c.kind == "wood"}
+            bot.announce(orders)
             act = P.plan(bot.pieces, empties, wood, orders, bot.energy,
                          warehouse_full=bot.warehouse_full,
                          reward_waiting=W.reward_badge(img, bot.grid),

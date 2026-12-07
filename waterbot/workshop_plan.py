@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 import workshop_data as wd
 
 GAMMA = 0.995           # 排訂單順序用：晚 1 點體力才拿到的家園幣打 0.995 折（約 140 點體力打對折）
-PERM_MAX = 5            # 幾張單以內把每種順序都算一遍
+PERM_MAX = 6            # 幾張單以內把每種順序都算一遍（她的訂單列是 6 張）
 TIDY_BELOW = 4          # 沒有訂單要的鏈，低於這一級的一樣的東西隨手合起來（省格子）
 MIN_FREE = 2            # 生產前至少留幾格空
 BOTTLE_USE_BELOW = 30   # 體力低於這個才用終極體力瓶（體力上限 200，太早用會溢出浪費）
