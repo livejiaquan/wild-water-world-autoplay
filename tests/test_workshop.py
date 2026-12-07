@@ -417,6 +417,27 @@ ps = board(GEN, pc((0, 0), "魚", 1), pc((0, 1), "魚", 1))
 a = P.plan(ps, free_of(ps), set(), [order(30, ("魚", 1), ("魚", 1))], 50)
 check("訂單剛好要這一級的不會被隨手合掉", a.kind == "drag", False)
 
+# 水類訂單：水要靠海水過濾器生，它會用完，要用簡易打撈網生玻璃再合一台
+NET = pc((6, 4), "簡易打撈網", 5)
+water = order(26, ("海藻水", 5))            # 16 個水
+ps = board(NET)
+ranked, _, _ = P.schedule([water], P.items_of(ps), [NET])
+a = P.plan(ps, free_of(ps), set(), [water], 100)
+check("沒有海水過濾器：體力算進「先合兩台」（16 水 + 2×16 玻璃），先點打撈網生玻璃",
+      (round(ranked[0][1]), a.kind, a.at, a.detail.get("generate")), (48, "tap", (6, 4), True))
+ps = board(NET, pc((0, 0), "海水提取器", 4), pc((0, 1), "海水提取器", 4))
+a = P.plan(ps, free_of(ps), set(), [water], 100)
+check("兩個海水提取器：合成海水過濾器", (a.kind, {a.at, a.to}), ("drag", {(0, 0), (0, 1)}))
+FIL = pc((0, 0), "海水過濾器", 5)
+ps = board(NET, FIL)
+ranked, _, _ = P.schedule([water], P.items_of(ps), [NET, FIL])
+a = P.plan(ps, free_of(ps), set(), [water], 100)
+check("有一台海水過濾器：直接點它，體力只算不夠的那一台（16 水 + 1×16 玻璃）",
+      (round(ranked[0][1]), a.kind, a.at), (32, "tap", (0, 0)))
+ps = board(NET, FIL, pc((1, 0), "海水過濾器", 5))
+a = P.plan(ps, free_of(ps), set(), [order(26, ("淡水", 2))], 100)
+check("兩台海水過濾器不會被拿去合成（它是生產器）", (a.kind, a.at in {(0, 0), (1, 0)}), ("tap", True))
+
 # 棋盤滿：先放倉庫、倉庫滿了合別單要的、都不行就停下來問
 names = [n for ch, (kind, ns) in wd.CHAINS.items() if kind == "item" and ch != "魚"
          for n in ns.split()]
@@ -510,6 +531,7 @@ class FakeGame:
         self.appear_selected = False  # 冒出來的棋子直接是選取狀態
         self.gen_output = None      # 生產器生出來的東西（預設照表；可以改成表上沒有的名字）
         self.sel_changes_look = False   # 選取中的棋子外觀會變（選取框蓋住一部分）
+        self.filter_uses, self.filter_left = 0, {}   # 海水過濾器點幾下就消失（0 = 不會）
         self.gift_after_free = False    # 領完免費體力會停在「恭喜獲得」，要點空白處才關
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
@@ -727,6 +749,12 @@ class FakeGame:
             self.board[spot] = self.gen_output or (wd.chain_names(chain)[0], 1)
             self.energy -= 1
             self.events.append("produce")
+            if k.chain in wd.USES and self.filter_uses:     # 會用完的生產器
+                self.filter_left[rc] = self.filter_left.get(rc, self.filter_uses) - 1
+                if self.filter_left[rc] <= 0:
+                    del self.board[rc], self.filter_left[rc]
+                    self.selected = None
+                    self.events.append("used up")
         elif k.kind == "use":
             del self.board[rc]
             self.selected = None
@@ -1229,6 +1257,17 @@ log = run(game)
 check("AR：說出目標和做不出來的單",
       ("目前的目標：訂單 +30（生魚片（2級）），整張單大約還要" in log,
        "現在做不出來的單（棋盤上沒有能生它的生產器）：+50（海藻汁）" in log), (True, True))
+
+# AS. 水類訂單從頭做：生玻璃 → 合出海水過濾器 → 點它生水；用完再合一台，並記下一台能點幾次
+game = FakeGame({(4, 3): ("簡易打撈網", 5)}, [(26, [("淨化水", 3)])], energy=40)
+game.filter_uses = 3                        # 4 個水要點 4 下：第一台 3 下用完，要再合一台
+log = run(game)
+check("AS：自己合海水過濾器、用完再合、把水類的單交掉",
+      (game.events.count("merge 海水過濾器"), game.events.count("used up"),
+       "deliver+26" in game.events, "用完了，這台點了 3 下（全新的，記下來）" in log,
+       wd.OBSERVED.get("#uses"), "沒反應" in reason(log)),
+      (2, 1, True, True, {"玻璃": 3}, False))
+wd.OBSERVED.clear()
 
 print()
 if fails:

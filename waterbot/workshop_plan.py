@@ -16,6 +16,7 @@
 每次只回傳一個動作，做完重新看畫面再決定下一個。
 """
 import itertools
+import math
 from dataclasses import dataclass, field
 
 import workshop_data as wd
@@ -100,6 +101,7 @@ class _Seq:
         self.stock, self.gens, self.src = stock, gens, src
         self.used = set()       # 已經算給前面訂單的棋子（現貨和低級品都算）
         self.surplus = {}       # 鏈 -> 前面的單順便生出來、還沒人用的 1 級單位
+        self.worn = {}          # 會用完的生產器的鏈 -> 前面的單已經點掉幾下
         self.t = 0.0            # 到目前為止花了幾點體力
         self.value = 0.0
         self.out = []           # [(訂單, 多花的體力或 None, 分到的現貨格子)]
@@ -131,21 +133,29 @@ class _Seq:
             k = need.kind
             if k is None:
                 return None
-            want, have = wd.units(k.level), 0
-            for prc, chain, level, _ in self.stock:     # 等級高的排前面
-                if chain != k.chain or level >= k.level or prc in self.used:
-                    continue
-                if have + wd.units(level) <= want:
-                    have += wd.units(level)
-                    self.used.add(prc)
-                if have >= want:
-                    break
+            want = wd.units(k.level)
+            have = self._take(k.chain, k.level, want)
             if want > have:
                 miss[k.chain] = miss.get(k.chain, 0) + want - have
         for chain in miss:                          # 先用前面的單順便生出來的
             take = min(miss[chain], self.surplus.get(chain, 0))
             miss[chain] -= take
             self.surplus[chain] = self.surplus.get(chain, 0) - take
+        direct = 0.0                                # 點「會用完的生產器」花的體力
+        for chain in list(miss):
+            made = wd.consumable_for(chain)
+            if not made or miss[chain] <= 0:
+                continue
+            # 例如水：要點海水過濾器。棋盤上現有的不夠點，就要先用玻璃再合幾台
+            g, lv = made
+            n = miss.pop(chain) / wd.rate(g, lv, chain)
+            left = sum(1 for k in self.gens.values() if k.chain == g and k.level >= lv) \
+                * wd.uses(g) - self.worn.get(g, 0.0)
+            self.worn[g] = self.worn.get(g, 0.0) + n
+            direct += n
+            if n > max(left, 0):
+                want = math.ceil((n - max(left, 0)) / wd.uses(g)) * wd.units(lv)
+                miss[g] = miss.get(g, 0) + want - self._take(g, lv, want)
         taps = {}                                   # 生產器格子 -> 要點幾下
         for chain, n in miss.items():
             if n <= 0:
@@ -166,7 +176,20 @@ class _Seq:
                 extra = n * wd.rate(g.chain, g.level, chain) - max(miss.get(chain, 0), 0)
                 if extra > 0:
                     self.surplus[chain] = self.surplus.get(chain, 0) + extra
-        return sum(taps.values())
+        return sum(taps.values()) + direct
+
+    def _take(self, chain, below, want):
+        """棋盤上 chain 這條鏈、低於 below 級、還沒算給別人的，拿到 want 個 1 級單位為止。回傳拿到幾個。"""
+        have = 0
+        for prc, c, level, _ in self.stock:         # 等級高的排前面
+            if c != chain or level >= below or prc in self.used:
+                continue
+            if have + wd.units(level) <= want:
+                have += wd.units(level)
+                self.used.add(prc)
+            if have >= want:
+                break
+        return have
 
 
 def schedule(orders, items, gens):
@@ -203,6 +226,7 @@ def schedule(orders, items, gens):
             for o in left:
                 trial = _Seq(stock, gens, src)
                 trial.used, trial.surplus = set(best.used), dict(best.surplus)
+                trial.worn = dict(best.worn)
                 trial.add(o)
                 cost = trial.out[0][1]
                 cp = 0.0 if cost is None else o.reward / max(cost, 0.5)
@@ -283,7 +307,8 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
         for need, got in zip(o.needs, alloc[id(o)]):
             if got or not need.kind:
                 continue
-            act = _merge_toward(items, need.kind, reserved, wood)
+            act = _merge_toward(items, need.kind, reserved, wood) or \
+                _build_generator(items, need.kind, gens, reserved, wood)
             if act:
                 act.order = o
                 return act
@@ -407,9 +432,23 @@ def _generator_for(order, got, gens):
         if not k or have:
             continue
         src = best_generator(k.chain, gens)
+        made = wd.consumable_for(k.chain)
+        if src is None and made:                    # 沒有海水過濾器：先生它的原料（玻璃）
+            src = best_generator(made[0], gens)
         if src:
             return src[0]
     return None
+
+
+def _build_generator(items, k, gens, reserved, wood):
+    """k 要靠會用完的生產器生、棋盤上卻沒有那台：用它的低級品往上合一台。"""
+    made = wd.consumable_for(k.chain)
+    if not made:
+        return None
+    g, lv = made
+    if any(p.kind.chain == g and p.kind.level >= lv and not p.web for p in gens):
+        return None                                 # 還有一台能用，用完再說
+    return _merge_toward(items, wd.kind_of(g, lv), reserved, wood)
 
 
 def _unknown_pair(pieces, nomerge, wood):

@@ -55,6 +55,10 @@ PRODUCES = {
 # 點一下生產器，平均出幾個「1 級單位」的某條鏈。掉落機率沒有公開資料，
 # 先猜主產物 0.7、副產物 0.3，跑的時候把實際生出來的記下來（observe），越跑越準。
 PRIOR_MAIN, PRIOR_BY = 0.7, 0.3
+# 會用完的生產器：點幾次就消失，要用它那條鏈的低級品再合一台（低級品可以合成，不算生產器）。
+# 她 12/8 的海水過濾器（已經用過）點 5 下就沒了，全新的能點幾次還不知道，先猜 10，
+# bot 自己合出來的那台用完時會記下實際次數（OBSERVED["#uses"]）。
+USES = {"玻璃": 10}
 PRIOR_TAPS = 8          # 猜的值當成「看過 8 次」的份量，實際次數多了就以實際為主
 OBSERVED = {}           # 生產器鏈 -> {"taps": 次數, 產物鏈: 累計單位}
 
@@ -64,6 +68,25 @@ def observe(gen_chain, chain, n_units):
     o = OBSERVED.setdefault(gen_chain, {"taps": 0})
     o["taps"] += 1
     o[chain] = o.get(chain, 0) + n_units
+
+
+def uses(gen_chain):
+    """會用完的生產器一台能點幾次（看過實際次數就用實際的）。"""
+    return OBSERVED.get("#uses", {}).get(gen_chain, USES[gen_chain])
+
+
+def consumable_for(chain):
+    """chain 是不是由「會用完的生產器」生的：回傳 (生產器的鏈, 幾級才會生)，不是就 None。"""
+    for gen, lst in PRODUCES.items():
+        if gen in USES:
+            for c, lv in lst:
+                if c == chain:
+                    return gen, lv
+    return None
+
+
+def kind_of(chain, level):
+    return lookup(chain_names(chain)[level - 1], level)
 
 
 def rate(gen_chain, gen_level, chain):
@@ -117,8 +140,11 @@ _BY_NAME = {}
 def _build():
     for chain, (kind, names) in CHAINS.items():
         lst = names.split()
+        # 會用完的生產器那條鏈：還不能生東西的低級品當成一般物品（可以合成、可以放倉庫）
+        first = min((lv for _, lv in PRODUCES.get(chain, [])), default=1) if chain in USES else 1
         for i, n in enumerate(lst):
-            _BY_NAME[norm(n)] = Kind(chain, i + 1, kind, len(lst), n)
+            _BY_NAME[norm(n)] = Kind(chain, i + 1, "item" if i + 1 < first else kind,
+                                     len(lst), n)
 
 
 def chain_names(chain):

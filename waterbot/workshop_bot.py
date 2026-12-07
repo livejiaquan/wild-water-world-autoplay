@@ -246,6 +246,8 @@ class Bot:
         self.dry = 0              # 連續生產幾次都沒有合成或交單
         self.goal = None          # 上次說過的目標（訂單順序），換了才再說
         self.nosel = {}           # (r, c) -> 點了沒出現選取框的次數
+        self.taps_on = {}         # (r, c) -> 會用完的生產器（海水過濾器）這台已經點了幾下
+        self.built = set()        # 這次自己合出來的那幾台（全新的，用完時的次數就是它能點幾次）
         self.blank = {}           # (r, c) -> 外觀：其實是空格（底圖有污漬被看成棋子），外觀沒變就不再點
         self.coins = 0            # 這次交單拿到的家園幣
         self.energy = None
@@ -616,6 +618,17 @@ class Bot:
                             if len(todo) > 1 else ""))
         if stuck:
             self.log.say("現在做不出來的單（棋盤上沒有能生它的生產器）：" + "、".join(stuck))
+
+    def used_up(self, rc, gen):
+        """會用完的生產器消失了：記下它點了幾下。自己合出來的那台是全新的，次數就是答案；
+        本來就在棋盤上的可能用過，只有比目前估的多才更新。"""
+        n, chain = self.taps_on.pop(rc, 0), gen.kind.chain
+        fresh = rc in self.built
+        self.built.discard(rc)
+        self.forget(rc)
+        self.log.say(f"{gen.name} 用完了，這台點了 {n} 下" + ("（全新的，記下來）" if fresh else ""))
+        if n and (fresh or n > wd.uses(chain)):
+            wd.OBSERVED.setdefault("#uses", {})[chain] = n
 
     def settle_born(self):
         """剛生出來的棋子認出來了：記下這種生產器實際生了什麼（估體力用）。"""
@@ -1083,6 +1096,9 @@ class Bot:
                 self.pieces[b] = P.Piece(b, up[0], up[1], web=bool(bc and bc.kind == "web"),
                                          gen=self._is_gen(*up))
                 self.expect[b] = wd.lookup(*up)
+                if self.expect[b] and self.expect[b].kind == "gen" and self.expect[b].chain in wd.USES:
+                    self.built.add(b)               # 自己合出一台會用完的生產器
+                    self.taps_on[b] = 0
                 if bc is not None and bc.sig is not None:
                     self.sigs[b] = bc.sig
             elif pa and pb and pa.kind is None and pa.key == pb.key:
@@ -1139,12 +1155,20 @@ class Bot:
         if W.find_text(items, "棋盤已滿"):
             self.log.say("遊戲說棋盤已滿")
             return self.progress(False, "生產")
-        if self.fresh and self.empties(img) < before:
+        now_empty = {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"} \
+            if self.fresh else set()
+        # 會用完的生產器點最後一下：東西生出來、它自己消失，空格數不變，但這是成功
+        gone = rc in now_empty and bool(was_empty - now_empty)
+        if self.fresh and (len(now_empty) < before or gone):
             self.stats["生產"] += 1
             self.noeffect = 0
-            new = was_empty - {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"}
+            new = was_empty - now_empty
             if len(new) == 1 and gen is not None and gen.kind is not None:
                 self.born[new.pop()] = gen.kind.chain
+            if gen is not None and gen.kind is not None and gen.kind.chain in wd.USES:
+                self.taps_on[rc] = self.taps_on.get(rc, 0) + 1
+                if gone:
+                    self.used_up(rc, gen)
             self.dry += 1
             if self.dry >= DRY_STOP:
                 return f"連續生產 {self.dry} 次，生出來的東西都沒辦法合成，體力可能在白花，先停下來"
