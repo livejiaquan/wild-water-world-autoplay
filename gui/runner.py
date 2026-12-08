@@ -1,4 +1,4 @@
-"""在背景跑原本的程式（bot.py、siege_bot.py、update.command），把輸出一行一行交給介面。
+"""在背景跑原本的程式（bot.py、siege_bot.py、workshop_bot.py、update.command），把輸出一行一行交給介面。
 
 介面不重寫任何遊戲邏輯，只負責「開、停、看」：
   開始  → 用同一個 Python 啟動 waterbot 裡的程式
@@ -6,6 +6,7 @@
           也不會把暫停的時間算進「卡住」或「這關花多久」）；拿掉就繼續
   結束  → 先放 STOP 檔（兩支程式本來就認得，會好好收尾、寫完紀錄），
           等不到才送 Ctrl-C，再等不到才強制結束
+三支程式（刷關、城戰、工坊）都認得這兩個檔。
 """
 import os
 import queue
@@ -21,6 +22,11 @@ ROOT = os.path.dirname(GUI)
 WATERBOT = os.path.join(ROOT, "waterbot")
 STOP_FILE = os.path.join(WATERBOT, "STOP")
 PAUSE_FILE = os.path.join(WATERBOT, "PAUSE")
+
+TASKS = ("stage", "siege", "workshop")      # 可以暫停、認得 STOP 檔的工作
+# 工坊的四種跑法 → workshop_bot.py 的參數（跟 workshop.command 的 1–4 一樣）
+WORKSHOP_FLAGS = {"look": ["--look"], "dry": ["--dry-run"], "run": [],
+                  "nogen": ["--no-generate"]}
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -40,7 +46,7 @@ class Runner:
     def __init__(self, python=None):
         self.python = python or sys.executable
         self.proc = None
-        self.kind = None          # "stage" / "siege" / "check" / "update"
+        self.kind = None          # "stage" / "siege" / "workshop" / "check" / "update"
         self.paused = False
         self.lines = queue.Queue()
         self._stopping = False
@@ -97,6 +103,10 @@ class Runner:
             cmd.append("--dry-run")
         self._spawn("siege", cmd, WATERBOT)
 
+    def start_workshop(self, mode="run"):
+        cmd = [self.python, "-u", "workshop_bot.py"] + WORKSHOP_FLAGS[mode]
+        self._spawn("workshop", cmd, WATERBOT)
+
     def start_check(self):
         self._spawn("check", [self.python, "-u", "bot.py", "--check"], WATERBOT)
 
@@ -106,7 +116,7 @@ class Runner:
     # ---- 暫停／繼續 -----------------------------------------------
     def toggle_pause(self):
         """回傳暫停後的狀態。更新和檢查不給暫停。"""
-        if not self.running or self.kind not in ("stage", "siege") or self._stopping:
+        if not self.running or self.kind not in TASKS or self._stopping:
             return self.paused
         self.paused = not self.paused
         if self.paused:
@@ -124,7 +134,7 @@ class Runner:
         proc = self.proc
         _remove(PAUSE_FILE)                 # 兩支程式暫停中也看得到 STOP 檔，
         self.paused = False                 # 這裡拿掉只是不要留到下次
-        if self.kind in ("stage", "siege"):
+        if self.kind in TASKS:
             open(STOP_FILE, "w").close()
         t = threading.Thread(target=self._escalate, args=(proc,), daemon=True)
         t.start()

@@ -1,6 +1,7 @@
 """刷關・城戰 控制台 — 圖形介面。
 
-只是一層外殼：按「開始」就在背景跑原本的 bot.py（刷關）或 siege_bot.py（城戰），
+只是一層外殼：按「開始」就在背景跑原本的 bot.py（刷關）、siege_bot.py（城戰）
+或 workshop_bot.py（家園工坊），
 畫面下方即時顯示它的輸出。遊戲判讀、點擊邏輯都在 waterbot/ 裡，這裡一行都不碰。
 
     ./waterbot/.venv/bin/python gui/app.py
@@ -17,7 +18,7 @@ from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records                     # noqa: E402
-from runner import ROOT, WATERBOT, Runner   # noqa: E402
+from runner import ROOT, TASKS, WATERBOT, Runner   # noqa: E402
 from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # noqa: E402
                      GREEN, MONO, MUTED, RED, TEXT, RoundButton, Segmented,
                      Toggle, card, entry, font, link, mix, rounded_rect)
@@ -51,8 +52,20 @@ WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較�
 LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
 WINDOW_TITLE = "刷關・城戰 控制台"
 
-TASK_NAMES = {"stage": "刷關", "siege": "城戰", "check": "檢查環境", "update": "更新程式"}
-MODES = ("stage", "siege", "records")
+TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊",
+              "check": "檢查環境", "update": "更新程式"}
+MODES = ("stage", "siege", "workshop", "records")
+# 工坊的四種跑法：(runner 用的代號, 按鈕上的字, 選到時下面的說明)
+WS_MODES = (
+    ("look", "只看不點", "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。"
+                         "第一次用、或換了視窗大小時先跑這個。"),
+    ("dry", "試跑", "會點棋子和訂單來認東西，說它下一步想做什麼就停。不合成、不生產、不交單。"),
+    ("run", "正式跑", "交單、合成、生產，一直跑到體力用完。體力用完和回滿都會通知。"),
+    ("nogen", "不生產", "只合成和交單，不點生產器，不花體力。只想整理棋盤的時候用。"),
+)
+WS_LOOK_PNG = os.path.join(OUT, "workshop", "look.png")
+# 工坊輸出裡要另外釘在紀錄上方的幾行：(這行裡有的字, 釘在哪一格)
+WS_PINS = (("目前的目標：", "goal"), ("現在做不出來的單", "stuck"), ("這次花了", "sum"))
 MAX_LOG_LINES = 3000
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
 
@@ -96,6 +109,7 @@ class App:
         self.started_at = None            # 這次按「開始」的時間，算「這次執行」用
         self.clears_mtime = None
         self.mode = "stage"
+        self.ws_mode = self.ws_running = "look"
 
         root.title(WINDOW_TITLE)
         root.configure(bg=BG)
@@ -155,7 +169,7 @@ class App:
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "通關紀錄"], self.select_mode,
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "通關紀錄"], self.select_mode,
                              width=LEFT_W, height=40)
         self.seg.pack(anchor="w", pady=(12, 12))
 
@@ -225,6 +239,28 @@ class App:
         self.siege_dry = tk.BooleanVar()
         Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(6, 0))
 
+        # 家園工坊 -----------------------------------------------------
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["workshop"] = f
+        head = tk.Frame(f, bg=CARD)
+        head.pack(fill="x")
+        tk.Label(head, text="家園工坊自動合成", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
+        tk.Label(head, text="測試版", bg=mix(CARD, AMBER, 0.18), fg=AMBER,
+                 font=font(12), padx=10, pady=2).pack(side="left", padx=12)
+        tk.Label(f, text="遊戲先停在家園工坊的棋盤，看得到上面的訂單和整個棋盤。"
+                         "不刪除、不賣、不花鑽石；要丟東西或卡住會停下來通知。",
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(4, 12))
+        saved = load_settings().get("workshop_mode", "look")    # 沒跑過就先停在自檢
+        keys = [m[0] for m in WS_MODES]
+        self.ws_seg = Segmented(f, [m[1] for m in WS_MODES], self.select_ws_mode,
+                                width=LEFT_W - 40, height=36, bg=CARD)
+        self.ws_seg.pack(anchor="w")
+        self.ws_note = tk.Label(f, text="", bg=CARD, fg=TEXT, font=font(13),
+                                wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
+        self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
+        self.ws_seg.select(keys.index(saved) if saved in keys else 0)
+
         # 通關紀錄 -----------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["records"] = f
@@ -272,8 +308,17 @@ class App:
         tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold")).pack(side="left")
         link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
         tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
+        # 工坊在做哪張單：釘在紀錄上方，不會被後面的輸出洗掉。有內容才顯示
+        self.pin_bar = tk.Frame(inner, bg=mix(CARD, ACCENT, 0.10), padx=16, pady=8)
+        self.pins = {}
+        for key, color in (("goal", TEXT), ("stuck", AMBER), ("sum", ACCENT)):
+            self.pins[key] = tk.Label(self.pin_bar, text="", bg=self.pin_bar["bg"], fg=color,
+                                      font=font(13), justify="left", anchor="w")
+        self.pin_bar.bind("<Configure>", lambda e: [
+            l.configure(wraplength=max(200, e.width - 36)) for l in self.pins.values()])
         body = tk.Frame(inner, bg="#0a0e13")
         body.pack(fill="both", expand=True)
+        self.log_body = body
         self.log = tk.Text(body, height=6, wrap="word", state="disabled",
                            font=(MONO, 12), relief="flat", bd=0,
                            background="#0a0e13", foreground="#c9d4df",
@@ -320,6 +365,28 @@ class App:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def pin(self, line):
+        """工坊輸出裡講目標、做不出來的單、收工結算的那幾行，另外釘在紀錄上方。"""
+        for mark, key in WS_PINS:
+            if mark in line:
+                self.pins[key].configure(text=line[line.index(mark):].strip())
+                self.show_pins()
+                return
+
+    def show_pins(self, clear=False):
+        if clear:
+            for l in self.pins.values():
+                l.configure(text="")
+        for l in self.pins.values():
+            l.pack_forget()
+        shown = [l for l in self.pins.values() if l.cget("text")]
+        for l in shown:
+            l.pack(anchor="w", fill="x")
+        if shown:
+            self.pin_bar.pack(fill="x", before=self.log_body)
+        else:
+            self.pin_bar.pack_forget()
+
     def clear_log(self):
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -330,7 +397,7 @@ class App:
 
     def sync_buttons(self):
         busy = self.run.running
-        task = self.run.kind in ("stage", "siege")
+        task = self.run.kind in TASKS
         self.btn_start.set_enabled(not busy)
         self.btn_pause.set_enabled(busy and task)
         self.btn_stop.set_enabled(busy)
@@ -338,7 +405,7 @@ class App:
                                 GREEN if self.run.paused else AMBER)
         for l in (self.link_check, self.link_update):
             l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
-        # 刷關／城戰跑起來後收起說明卡片，把空間讓給執行紀錄
+        # 刷關／城戰／工坊跑起來後收起說明卡片，把空間讓給執行紀錄
         # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
         hide = busy and task and self.mode != "records"
         shown = bool(self.mode_outer.winfo_manager())
@@ -353,20 +420,30 @@ class App:
         for f in self.mode_frames.values():
             f.pack_forget()
         self.mode_frames[self.mode].pack(fill="x")
-        what = "城戰" if self.mode == "siege" else "刷關"
+        what = TASK_NAMES.get(self.mode, "刷關")     # 通關紀錄分頁的按鈕照舊是刷關
         self.btn_start.set_text(f"▶  開始{what}")
         self.sync_buttons()
         if self.mode == "records":
             self.refresh_records(force=True)
+
+    def select_ws_mode(self, i):
+        key, _, note = WS_MODES[i]
+        self.ws_mode = key
+        self.ws_note.configure(text=note)
+        save_settings(dict(load_settings(), workshop_mode=key))
 
     def current_tab(self):
         return self.mode
 
     # ---- 按鈕 -----------------------------------------------------
     def on_start(self):
-        tab = "siege" if self.mode == "siege" else "stage"
+        tab = self.mode if self.mode in TASKS else "stage"
         try:
-            if tab == "stage":
+            if tab == "workshop":
+                self.run.start_workshop(self.ws_mode)
+                self.ws_running = self.ws_mode
+                self.show_pins(clear=True)
+            elif tab == "stage":
                 self.run.start_stage(dry_run=self.stage_dry.get(),
                                      auto=self.stage_auto.get())
             else:
@@ -448,6 +525,8 @@ class App:
                 self.on_finished()
             else:
                 self.write(line)
+                if self.run.kind == "workshop":
+                    self.pin(line)
         self.root.after(200, self.tick)
 
     def on_finished(self):
@@ -457,6 +536,8 @@ class App:
         self.write(f"──── {name}結束（{'正常' if code == 0 else f'代碼 {code}'}） ────")
         if kind == "update" and code == 0:
             self.write("更新好了，請關掉這個視窗再重新打開，才會用到新版。", "warn")
+        if kind == "workshop" and self.ws_running == "look" and os.path.exists(WS_LOOK_PNG):
+            subprocess.run(["open", WS_LOOK_PNG], check=False)   # 跟 workshop.command 一樣
         self.set_status("待命", FAINT)
         self.sync_buttons()
         self.refresh_records(force=True)

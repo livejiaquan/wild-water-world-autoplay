@@ -126,6 +126,27 @@ r.stop(wait=True)
 check("有結束", r.running, False)
 check("沒卡太久（< 6 秒）", time.time() - t0 < 6, True)
 
+print("── 工坊：四種跑法對到 workshop_bot.py 的參數，也能暫停和收工 ──")
+r = runner.Runner()
+seen = []
+r._spawn = lambda kind, cmd, cwd: seen.append((kind, cmd[2:], cwd))
+for mode in ("look", "dry", "run", "nogen"):
+    r.start_workshop(mode)
+check("參數", [c for _, c, _ in seen],
+      [["workshop_bot.py", "--look"], ["workshop_bot.py", "--dry-run"],
+       ["workshop_bot.py"], ["workshop_bot.py", "--no-generate"]])
+check("在 waterbot 資料夾裡跑", {(k, d) for k, _, d in seen}, {("workshop", runner.WATERBOT)})
+r = runner.Runner()
+path = os.path.join(tmp, "fake.py")
+with open(path, "w") as f:
+    f.write(FAKE)
+r._spawn("workshop", [sys.executable, "-u", path], tmp)
+time.sleep(0.5)
+check("工坊可以暫停", r.toggle_pause(), True)
+r.stop(wait=True)
+out = drain(r)
+check("工坊暫停中結束 → 正常收工", out[-1] if out else None, "收工")
+
 print("── 同時只能跑一個 ──")
 r = runner.Runner()
 spawn(r, FAKE)
