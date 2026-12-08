@@ -41,7 +41,8 @@ above and it carries on by itself.
 
 Open the `gui` folder and double-click **開啟介面.command**. Tabs for stage
 grinding, city war and the workshop share one Start / Pause / Stop bar; the
-last tab shows the progress record with per-stage time and attempts. The
+last tab shows the records: per-stage time and attempts, and for the workshop
+the energy spent, orders delivered and coins earned per run. The
 workshop tab offers the same four run modes as `workshop.command` and pins
 the order it is currently working on above the log. *Update* and *Check*
 buttons do what `update.command` and `check.command` do. The interface only

@@ -7,4 +7,6 @@ waterbot/PAUSE
 testdata/
 /通關紀錄.txt
 /通關紀錄.txt.tmp
+/工坊紀錄.txt
+/工坊紀錄.txt.tmp
 waterbot/ntfy_topic.txt

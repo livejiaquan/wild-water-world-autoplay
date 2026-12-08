@@ -60,6 +60,31 @@ try:
 finally:
     shutil.rmtree(tmp)
 
+print("── 工坊紀錄：用 workshop_bot 真的寫，再讀回來 ──")
+import workshop_bot as B                # noqa: E402
+tmp = tempfile.mkdtemp()
+try:
+    path = os.path.join(tmp, "工坊紀錄.txt")
+    check("還沒有檔案", records.load_workshop(path), [])
+    now = datetime.now().replace(second=0, microsecond=0)
+    B.record_run(path, datetime(2020, 12, 7, 22, 48), 72, 0, 0)
+    B.record_run(path, datetime(2020, 12, 8, 0, 16), 249, 7, 152)
+    B.record_run(path, now, 0, 1, 12)           # 只交單、沒花體力
+    runs = records.load_workshop(path)
+    check("讀到 3 列，最新在最前面", [(r.energy, r.orders, r.coins) for r in runs],
+          [(0, 1, 12), (249, 7, 152), (72, 0, 0)])
+    check("時間", runs[1].when, datetime(2020, 12, 8, 0, 16))
+    check("每點體力", [r.rate_text for r in runs], ["—", "0.61", "0.00"])
+    s = records.summarize_workshop(runs)
+    check("累計是總和相除，不是各次平均", s["每點體力換幾個（累計）"], f"{164 / 321:.2f}")
+    check("今天", (s["今天拿到"], s["今天花的體力"]), ("12 家園幣", "0 點"))
+    check("累計", (s["累計家園幣"], s["累計交單"]), ("164 個", "8 張"))
+    check("空的", records.summarize_workshop([])["每點體力換幾個（累計）"], "—")
+    with open(path, encoding="utf-8") as f:
+        check("表頭只有一份", sum(l.startswith("時間") for l in f), 1)
+finally:
+    shutil.rmtree(tmp)
+
 print("── 年份推算 ──")
 jan = datetime(2027, 1, 2, 10, 0, 0)
 r = records.parse_line("885     12/31 23:59:00      1分         1 次", now=jan)

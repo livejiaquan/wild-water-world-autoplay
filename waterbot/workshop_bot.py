@@ -41,13 +41,17 @@ import workshop_report as R
 from bot import APP_HINTS, keep_awake, notify as mac_notify, pick_window
 from keys import Keys
 from ocr import ocr
-from runlog import RunLog
+from runlog import RunLog, pad
 from winio import (click_bg, covered_by, drag, find_windows, grab, img_scale, mouse_down,
                    on_screen, screens, user_idle)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out", "workshop")
 NAMES_FILE = "學到的名字.json"   # 放在 OUT 裡：跑的時候學到的台版名字，下次開也記得
+# 每次收工記一列：花多少體力、交幾張單、拿多少家園幣。放主資料夾，給人看的（介面的紀錄分頁也讀它）
+RECORD_FILE = os.path.join(os.path.dirname(HERE), "工坊紀錄.txt")
+RECORD_HEAD = (pad("時間", 20) + pad("花的體力", 12) + pad("交單", 10) + pad("家園幣", 12)
+               + "每點體力換幾個\n", "-" * 68 + "\n")
 RATES_FILE = "生產紀錄.json"     # 放在 OUT 裡：每種生產器實際生出什麼（估體力用，越跑越準）
 DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停（體力在白花）
 BAR_SHOTS = 12          # 每次執行最多存幾張滑訂單列的截圖
@@ -1616,10 +1620,29 @@ def main(argv=None):
     spent = bot.stats["生產"]
     log.say(f"這次花了 {spent} 點體力生產，交了 {bot.stats['交單']} 張單，拿到 {bot.coins} 家園幣"
             + (f"（每點體力 {bot.coins / spent:.2f} 個）" if spent else ""))
+    if not args.dry_run and (spent or bot.stats["交單"]):      # 什麼都沒做的那次不記
+        try:
+            record_run(RECORD_FILE, datetime.now(), spent, bot.stats["交單"], bot.coins)
+        except OSError as ex:
+            log.line(f"  [記工坊紀錄失敗] {ex}")
     log.say(f"收工：{reason}")
     log.finish(bot.stats, reason)
     pack(report, reason, bot.stats, always=args.dry_run or problem)
     return 0
+
+
+def record_run(path, when, spent, orders, coins):
+    """在工坊紀錄最上面加一列（最新的在最上面，跟通關紀錄一樣）。
+    先寫暫存檔再換名，寫到一半被中斷也不會弄壞原檔。"""
+    rows = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            rows = [l for l in f.readlines()[len(RECORD_HEAD):] if l.strip()]
+    row = (pad(f"{when:%Y/%m/%d %H:%M}", 20) + pad(f"{spent} 點", 12) + pad(f"{orders} 張", 10)
+           + pad(f"{coins} 個", 12) + (f"{coins / spent:.2f}" if spent else "—") + "\n")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.writelines(list(RECORD_HEAD) + [row] + rows)
+    os.replace(path + ".tmp", path)
 
 
 def pack(report, reason, stats, always=False):

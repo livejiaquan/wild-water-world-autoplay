@@ -1,8 +1,11 @@
-"""讀主目錄的「通關紀錄.txt」，整理成介面要顯示的表格和統計。
+"""讀主目錄的「通關紀錄.txt」和「工坊紀錄.txt」，整理成介面要顯示的表格和統計。
 
 紀錄檔是 waterbot/runlog.py 寫的，給人看的格式，每列長這樣：
     885     11/28 21:03:15      1分30秒     2 次
 最新的在最上面。這裡只讀不寫，格式以 runlog.py 為準。
+
+工坊紀錄是 waterbot/workshop_bot.py 每次收工寫的，一次一列：
+    2026/12/08 00:16    249 點      7 張      152 個      0.61
 """
 import os
 import re
@@ -95,4 +98,61 @@ def summarize(clears, now=None, since=None):
         "這次執行通過": f"{len(this_run)} 關" if since else "—",
         "累計通過": f"{len(clears)} 關",
         "最近 20 關平均": avg(clears[:20]),
+    }
+
+
+# ---- 工坊紀錄 ---------------------------------------------------------
+RUN_RE = re.compile(
+    r"^\s*(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})\s+(\d+)\s*點\s+(\d+)\s*張\s+(\d+)\s*個")
+
+
+@dataclass
+class Run:
+    when: datetime
+    energy: int           # 這次花在生產上的體力
+    orders: int           # 交了幾張單
+    coins: int            # 拿到幾個家園幣
+
+    @property
+    def rate_text(self):
+        return f"{self.coins / self.energy:.2f}" if self.energy else "—"
+
+
+def parse_run(line):
+    m = RUN_RE.match(line)
+    if not m:
+        return None
+    y, mon, d, hh, mm, energy, orders, coins = (int(g) for g in m.groups())
+    try:
+        return Run(datetime(y, mon, d, hh, mm), energy, orders, coins)
+    except ValueError:
+        return None
+
+
+def load_workshop(path):
+    """讀整份工坊紀錄，最新的在前面。檔案不存在就回空的。"""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        rows = [parse_run(l) for l in f]
+    return [r for r in rows if r is not None]
+
+
+def summarize_workshop(runs, now=None):
+    """工坊那幾格數字。每點體力換幾個家園幣 = 家園幣總和 ÷ 體力總和（不是各次比值的平均，
+    不然只花 3 點體力的那次會跟花 200 點的一樣重）。"""
+    now = now or datetime.now()
+    today = [r for r in runs if r.when.date() == now.date()]
+
+    def rate(rows):
+        energy = sum(r.energy for r in rows)
+        return f"{sum(r.coins for r in rows) / energy:.2f}" if energy else "—"
+
+    return {
+        "每點體力換幾個（累計）": rate(runs),
+        "今天拿到": f"{sum(r.coins for r in today)} 家園幣",
+        "今天花的體力": f"{sum(r.energy for r in today)} 點",
+        "最近 5 次每點體力": rate(runs[:5]),
+        "累計家園幣": f"{sum(r.coins for r in runs)} 個",
+        "累計交單": f"{sum(r.orders for r in runs)} 張",
     }

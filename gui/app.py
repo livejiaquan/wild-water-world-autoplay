@@ -1,4 +1,4 @@
-"""刷關・城戰 控制台 — 圖形介面。
+"""刷關・城戰・工坊 控制台 — 圖形介面。
 
 只是一層外殼：按「開始」就在背景跑原本的 bot.py（刷關）、siege_bot.py（城戰）
 或 workshop_bot.py（家園工坊），
@@ -25,6 +25,7 @@ from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # 
 
 sys.path.insert(0, WATERBOT)
 CLEARS = os.path.join(ROOT, "通關紀錄.txt")
+WS_RECORD = os.path.join(ROOT, "工坊紀錄.txt")
 OUT = os.path.join(WATERBOT, "out")
 # 介面的開關記在這裡（out/ 不會被更新蓋掉）。關掉在線獎勵後，下次開介面還是關的。
 SETTINGS = os.path.join(OUT, "gui_settings.json")
@@ -50,7 +51,7 @@ def save_settings(data):
 # 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
 WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較小的）
 LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
-WINDOW_TITLE = "刷關・城戰 控制台"
+WINDOW_TITLE = "刷關・城戰・工坊 控制台"
 
 TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊",
               "check": "檢查環境", "update": "更新程式"}
@@ -108,6 +109,7 @@ class App:
         self.run = Runner()
         self.started_at = None            # 這次按「開始」的時間，算「這次執行」用
         self.clears_mtime = None
+        self.rec_view = "stage"           # 紀錄分頁現在看的是刷關還是工坊
         self.mode = "stage"
         self.ws_mode = self.ws_running = "look"
 
@@ -162,14 +164,14 @@ class App:
         top.pack(fill="x")
         left = tk.Frame(top, bg=BG)
         left.pack(side="left")
-        tk.Label(left, text="刷關・城戰 控制台", bg=BG, fg=TEXT,
+        tk.Label(left, text=WINDOW_TITLE, bg=BG, fg=TEXT,
                  font=font(22, "bold")).pack(anchor="w")
         self.game_label = tk.Label(left, text="", bg=BG, fg=MUTED, font=font(12))
         self.game_label.pack(anchor="w", pady=(2, 0))
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "通關紀錄"], self.select_mode,
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄"], self.select_mode,
                              width=LEFT_W, height=40)
         self.seg.pack(anchor="w", pady=(12, 12))
 
@@ -264,10 +266,30 @@ class App:
         # 通關紀錄 -----------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["records"] = f
+        top = tk.Frame(f, bg=CARD)
+        top.pack(fill="x", pady=(0, 12))
+        self.rec_seg = Segmented(top, ["刷關", "工坊"], self.select_rec_view,
+                                 width=180, height=32, bg=CARD)
+        self.rec_seg.pack(side="left")
+        link(top, "打開紀錄檔", lambda: self.open_path(
+            WS_RECORD if self.rec_view == "workshop" else CLEARS), bg=CARD).pack(side="right")
+        self.rec_frames = {}
+        self.stat_vars, self.table = self._build_records(
+            "stage", f, records.summarize([]).keys(),
+            ("關卡", "通過時間", "花了多久", "試了幾次"), (64, 130, 96, 74))
+        self.ws_stat_vars, self.ws_table = self._build_records(
+            "workshop", f, records.summarize_workshop([]).keys(),
+            ("時間", "花的體力", "交單", "家園幣", "每點體力"), (120, 80, 60, 70, 80))
+        self.rec_frames["stage"].pack(fill="x")
+
+    def _build_records(self, key, master, names, cols, widths):
+        """紀錄分頁的一份內容：上面六格數字、下面一張表。回傳（數字的變數, 表格）。"""
+        f = tk.Frame(master, bg=CARD)
+        self.rec_frames[key] = f
         grid = tk.Frame(f, bg=CARD)
         grid.pack(fill="x")
-        self.stat_vars = {}
-        for i, name in enumerate(records.summarize([]).keys()):
+        stat_vars = {}
+        for i, name in enumerate(names):
             cell = tk.Frame(grid, bg=CARD_HI, padx=10, pady=8)
             cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 8, 0),
                       pady=(0 if i < 3 else 8, 0))
@@ -276,15 +298,15 @@ class App:
             tk.Label(cell, textvariable=v, bg=CARD_HI, fg=ACCENT if i == 0 else TEXT,
                      font=font(18, "bold")).pack(anchor="w")
             tk.Label(cell, text=name, bg=CARD_HI, fg=MUTED, font=font(12)).pack(anchor="w")
-            self.stat_vars[name] = v
+            stat_vars[name] = v
         tbl = tk.Frame(f, bg=CARD)
         tbl.pack(fill="x", pady=(14, 0))
-        cols = ("關卡", "通過時間", "花了多久", "試了幾次")
-        self.table = ttk.Treeview(tbl, columns=cols, show="headings", height=4, style="Rec.Treeview")
-        for c, w in zip(cols, (64, 130, 96, 74)):
-            self.table.heading(c, text=c)
-            self.table.column(c, width=w, anchor="center")
-        self.table.pack(fill="x", expand=True)
+        table = ttk.Treeview(tbl, columns=cols, show="headings", height=4, style="Rec.Treeview")
+        for c, w in zip(cols, widths):
+            table.heading(c, text=c)
+            table.column(c, width=w, anchor="center")
+        table.pack(fill="x", expand=True)
+        return stat_vars, table
 
     def _build_controls(self):
         bar = tk.Frame(self.left, bg=BG)
@@ -408,11 +430,19 @@ class App:
         # 刷關／城戰／工坊跑起來後收起說明卡片，把空間讓給執行紀錄
         # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
         hide = busy and task and self.mode != "records"
+        # 紀錄分頁沒有東西可以開始：待命時整列按鈕收起來，免得以為按了是看紀錄，結果開始刷關。
+        # 有程式在跑的時候留著，才能在這頁暫停、結束。
+        bar = busy or self.mode != "records"
+        if bar != bool(self.ctrl_bar.winfo_manager()):
+            if bar:
+                self.ctrl_bar.pack(side="bottom", fill="x", pady=(14, 0))
+            else:
+                self.ctrl_bar.pack_forget()
         shown = bool(self.mode_outer.winfo_manager())
         if hide and shown:
             self.mode_outer.pack_forget()
         elif not hide and not shown:
-            self.mode_outer.pack(side="top", fill="x", before=self.ctrl_bar)
+            self.mode_outer.pack(side="top", fill="x")
 
     # ---- 分段切換 -------------------------------------------------
     def select_mode(self, i):
@@ -420,11 +450,18 @@ class App:
         for f in self.mode_frames.values():
             f.pack_forget()
         self.mode_frames[self.mode].pack(fill="x")
-        what = TASK_NAMES.get(self.mode, "刷關")     # 通關紀錄分頁的按鈕照舊是刷關
+        what = TASK_NAMES.get(self.mode, "刷關")
         self.btn_start.set_text(f"▶  開始{what}")
         self.sync_buttons()
+        self.show_game()                # 上面那行遊戲狀態的說法跟分頁有關
         if self.mode == "records":
             self.refresh_records(force=True)
+
+    def select_rec_view(self, i):
+        self.rec_view = ("stage", "workshop")[i]
+        for f in self.rec_frames.values():
+            f.pack_forget()
+        self.rec_frames[self.rec_view].pack(fill="x")
 
     def select_ws_mode(self, i):
         key, _, note = WS_MODES[i]
@@ -437,7 +474,9 @@ class App:
 
     # ---- 按鈕 -----------------------------------------------------
     def on_start(self):
-        tab = self.mode if self.mode in TASKS else "stage"
+        if self.mode not in TASKS:
+            return
+        tab = self.mode
         try:
             if tab == "workshop":
                 self.run.start_workshop(self.ws_mode)
@@ -538,16 +577,21 @@ class App:
             self.write("更新好了，請關掉這個視窗再重新打開，才會用到新版。", "warn")
         if kind == "workshop" and self.ws_running == "look" and os.path.exists(WS_LOOK_PNG):
             subprocess.run(["open", WS_LOOK_PNG], check=False)   # 跟 workshop.command 一樣
+        if kind in ("stage", "workshop"):        # 紀錄分頁先給剛跑完的那一種
+            self.rec_seg.select(0 if kind == "stage" else 1)
         self.set_status("待命", FAINT)
         self.sync_buttons()
         self.refresh_records(force=True)
 
-    def refresh_game(self):
+    def show_game(self):
         found, text = find_game()
         color = GREEN if found else RED
         if not found and self.mode == "stage" and self.stage_auto.get():
-            text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER
+            text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER     # 只有刷關會幫忙開遊戲
         self.game_label.configure(text=("● " if found else "○ ") + text, fg=color)
+
+    def refresh_game(self):
+        self.show_game()
         self.root.after(5000, self.refresh_game)
 
     def refresh_records(self, force=False):
@@ -564,6 +608,14 @@ class App:
             for r in rows[:200]:
                 self.table.insert("", "end", values=(
                     r.stage, f"{r.when:%m/%d %H:%M:%S}", r.duration_text, f"{r.attempts} 次"))
+            runs = records.load_workshop(WS_RECORD)
+            for k, v in records.summarize_workshop(runs).items():
+                self.ws_stat_vars[k].set(v)
+            self.ws_table.delete(*self.ws_table.get_children())
+            for r in runs[:200]:
+                self.ws_table.insert("", "end", values=(
+                    f"{r.when:%m/%d %H:%M}", f"{r.energy} 點", f"{r.orders} 張",
+                    f"{r.coins} 個", r.rate_text))
         if not force:
             self.root.after(3000, self.refresh_records)
 

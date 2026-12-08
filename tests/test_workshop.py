@@ -840,6 +840,7 @@ def run(game, *argv):
     try:
         patch(B, "OUT", tmp)
         patch(B, "STOP_FILE", os.path.join(tmp, "STOP"))
+        patch(B, "RECORD_FILE", os.path.join(tmp, "工坊紀錄.txt"))
         patch(B, "PAUSE_FILE", os.path.join(tmp, "PAUSE"))
         patch(B, "NTFY_FILE", os.path.join(tmp, "none.txt"))
         patch(B, "time", FakeTime())
@@ -875,6 +876,8 @@ def run(game, *argv):
                 game.packed[fn] = z.namelist()
                 game.packed_log = z.read([n for n in z.namelist()
                                           if n.endswith("/run.log")][0]).decode("utf-8")
+        rec = os.path.join(tmp, "工坊紀錄.txt")
+        game.record = open(rec, encoding="utf-8").read() if os.path.exists(rec) else None
         with open(os.path.join(tmp, "run.log"), encoding="utf-8") as f:
             return f.read()
     finally:
@@ -908,12 +911,16 @@ check("A：體力用完時存了體力視窗（還沒看過長什麼樣子），
 check("A：沒拖到別的地方去（每次拖曳都有合成）",
       game.drags, sum(e.startswith("merge") for e in game.events))
 
+check("A：收工在工坊紀錄記一列（體力、交單、家園幣、每點體力）",
+      (game.record or "").splitlines()[2].split()[2:], ["6", "點", "2", "張", "50", "個", "8.33"])
+
 # B. 乾跑：會點來認東西，但棋盤不變
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)}, selected=(4, 3))
 before = dict(game.board)
 log = run(game, "--dry-run")
 check("B 乾跑：棋盤沒動、沒生產、沒拖", (game.board == before, game.energy, game.drags), (True, 6, 0))
 check("B 乾跑：說出下一步要解鎖", "下一步會：解鎖" in log, True)
+check("B 乾跑：不記工坊紀錄", game.record, None)
 check("B 乾跑：讀到訂單要生魚片", "訂單 +30: 生魚片(2)" in log, True)
 
 # C. 棋盤滿、倉庫也滿、沒東西能合：停下來問，什麼都不丟
