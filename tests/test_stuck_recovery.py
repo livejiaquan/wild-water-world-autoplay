@@ -68,7 +68,7 @@ try:
     bot.click_front = lambda *a, **k: (front_clicks.append(1), (0, 0))[1]
     bot.covered_by = lambda *a, **k: []
     bot.find_windows = lambda **k: [WIN]
-    bot.notify = lambda t, m: notices.append(m)
+    bot.notify = lambda t, m, kind="stuck": notices.append(m)
     bot.keep_awake = lambda: None
     bot.STOP_FILE = os.path.join(tmp, "STOP")
     # main() 會註冊 Ctrl-C handler，那只能在主執行緒做；測試裡跑在背景

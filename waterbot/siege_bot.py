@@ -200,6 +200,7 @@ def main():
         win = pick_window(args.app)
         if win is None:
             reason = "遊戲視窗不見了"
+            notify("城戰派兵", "停下來了：遊戲視窗不見了")
             break
         img = grab(win)
         scale = img_scale(win, img)
@@ -461,8 +462,20 @@ def main():
     log.say(f"收工：{reason}")
     log.say(f"這次共派出 {sends} 支艦隊、維修 {repairs} 次、領了 {rewards} 檔在線獎勵")
     log.finish({"出征": sends, "維修": repairs, "在線獎勵": rewards}, reason)
+    if reason.startswith("到 "):           # 時間到自己收工才報；手動結束的人就在旁邊
+        notify("城戰派兵", f"收工：{reason}。派出 {sends} 支艦隊、維修 {repairs} 次、"
+                         f"領了 {rewards} 檔在線獎勵", kind="done")
     return 0
 
 
+def guarded_main():
+    """出錯也要通知，不要默默死掉（錯誤訊息照樣印出來）。"""
+    try:
+        return main()
+    except Exception as e:                  # noqa: BLE001
+        notify("城戰派兵", f"程式出錯停下來了：{type(e).__name__}", kind="error")
+        raise
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(guarded_main())

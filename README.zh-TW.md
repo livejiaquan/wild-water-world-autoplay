@@ -135,6 +135,8 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
   刷關是最高關卡、今天過了幾關、平均每關花多久、這次執行過了幾關，下面是每一關的通過時間、耗時、試了幾次。
   工坊是每點體力換到幾個家園幣（累計和最近 5 次）、今天拿到多少，下面是每次收工的體力、交單、家園幣。
   工坊每次收工會在主資料夾的 `工坊紀錄.txt` 加一列（試跑和什麼都沒做的那次不記），更新程式不會動到它。
+- 「通知」分頁：卡住、出錯、自動收工、工坊體力用完時跳 Mac 通知；勾「手機也收到」再用 ntfy app 訂閱上面的頻道名稱，手機也會收到。
+  要通知哪幾種事可以分開勾，三種模式共用，步驟見 [docs/workshop.md](docs/workshop.md#手機通知選用)。
 - 下方「更新程式」＝按一下就更新到最新版（跟 更新程式.command 一樣），更新完重開介面。
 - 「檢查環境」＝跟 檢查環境.command 一樣。
 
@@ -148,7 +150,7 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 體力用完會通知；不刪除、不賣、不花鑽石，要丟東西時停下來問。
 每次點之前會檢查棋盤位置和視窗狀態，換一台 Mac 對不上就停下來，不會亂點；
 出問題時桌面會有一個分類好的回報 zip，AirDrop 傳回來就能查。
-細節、手機通知設定、還沒實機確認的部分見 [docs/workshop.md](docs/workshop.md)。
+細節、還沒實機確認的部分見 [docs/workshop.md](docs/workshop.md)。
 
 ## 城戰自動派兵（19:00–20:00）
 

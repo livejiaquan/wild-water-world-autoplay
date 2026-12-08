@@ -28,7 +28,6 @@ import json
 import os
 import signal
 import time
-import urllib.request
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -38,7 +37,8 @@ import workshop as W
 import workshop_data as wd
 import workshop_plan as P
 import workshop_report as R
-from bot import APP_HINTS, keep_awake, notify as mac_notify, pick_window
+import alerts
+from bot import APP_HINTS, keep_awake, notify, pick_window
 from keys import Keys
 from ocr import ocr
 from runlog import RunLog, pad
@@ -57,7 +57,6 @@ DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停
 BAR_SHOTS = 12          # 每次執行最多存幾張滑訂單列的截圖
 STOP_FILE = os.path.join(HERE, "STOP")
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
-NTFY_FILE = os.path.join(HERE, "ntfy_topic.txt")   # 手機通知的頻道名稱（自己建，不進 git）
 
 SETTLE_TAP = 0.45       # 點完等畫面反應
 UNKNOWN_SAME = 4        # 同一種表上查不到的東西累積幾個就停（多半是台版名字跟表不一樣）
@@ -176,33 +175,6 @@ def forbidden(grid, x, y, allow_store=False):
 def on_sigint(*_):
     global running
     running = False
-
-
-def phone_topic():
-    t = os.environ.get("WATERBOT_NTFY", "").strip()
-    if not t and os.path.exists(NTFY_FILE):
-        with open(NTFY_FILE, encoding="utf-8") as f:
-            t = f.read().strip()
-    return t or None
-
-
-def notify(title, msg):
-    """Mac 通知；有設定 ntfy 頻道的話，手機也會收到（ntfy app 訂同一個頻道）。
-
-    回傳手機那邊的結果：None 沒設定、True 送出了、字串是失敗原因。
-    """
-    mac_notify(title, msg)
-    topic = phone_topic()
-    if not topic:
-        return None
-    body = json.dumps({"topic": topic, "title": title, "message": msg}).encode("utf-8")
-    try:
-        req = urllib.request.Request("https://ntfy.sh/", data=body,
-                                     headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=8).read()
-        return True
-    except Exception as e:       # noqa: BLE001 — 通知失敗不影響主流程
-        return f"{type(e).__name__}: {e}"
 
 
 class Bot:
@@ -1231,7 +1203,7 @@ def wait_full(log, energy):
     need = max(ENERGY_CAP - (energy or 0), 0) * ENERGY_MINUTES * 60
     full_at = datetime.now() + timedelta(seconds=need)
     msg = f"體力用完了，大約 {full_at:%m/%d %H:%M} 回滿 {ENERGY_CAP}"
-    notify("工坊體力用完", msg)
+    notify("工坊體力用完", msg, kind="energy")
     log.say(msg + "，到時候會再通知一次（按 Ctrl+C 可以直接結束）")
     end = time.time() + need
     while running and time.time() < end:
@@ -1239,7 +1211,8 @@ def wait_full(log, energy):
             return
         time.sleep(5)
     if running:
-        notify("工坊體力回滿了", f"體力應該回到 {ENERGY_CAP} 了，要繼續的話再開一次")
+        notify("工坊體力回滿了", f"體力應該回到 {ENERGY_CAP} 了，要繼續的話再開一次",
+               kind="energy")
         log.say("體力回滿了，已通知")
 
 
@@ -1300,9 +1273,9 @@ def look_only(win, log, report):
         add(not blk, "棋盤沒被別的視窗蓋住", blk[0] if blk else "沒有")
         rows += ["", describe(img, items, g)]
         ann = annotate(img, items, g)
-    res = notify("工坊自檢", "收到這則通知，代表通知設定正常")
+    res = notify("工坊自檢", "收到這則通知，代表通知設定正常", kind="test")
     add(None if res is None else res is True, "手機通知（ntfy）",
-        "沒設定，只有 Mac 通知" if res is None else
+        "沒開，只有 Mac 通知（在介面的「通知」分頁設定）" if res is None else
         "送出了，手機應該會收到" if res is True else f"送不出去：{res}")
     verdict = "可以開始" if not bad else "先不要開始，這幾項沒過：" + "、".join(bad)
     rows += ["", verdict]
@@ -1423,8 +1396,9 @@ def main(argv=None):
         log.say("按 空白鍵 暫停／繼續，按 q 結束")
     if args.dry_run:
         log.say("** 乾跑：會點棋子和訂單來認東西，但不合成、不生產、不交單 **")
-    if not phone_topic():
-        log.say("（沒設定手機通知，只會跳 Mac 通知；設定方式見 docs/workshop.md）")
+    cfg = alerts.load()
+    if not (cfg["phone"] and cfg["topic"]):
+        log.say("（沒開手機通知，只會跳 Mac 通知；在介面的「通知」分頁設定）")
 
     paused = file_paused = False
     reason = "正常結束"
@@ -1605,7 +1579,7 @@ def main(argv=None):
         reason = str(h)
     except Exception as ex:                 # noqa: BLE001 — 出錯要通知，不要默默死掉
         log.exception("主迴圈", ex)
-        notify("工坊停下來了", f"程式出錯：{type(ex).__name__}")
+        notify("工坊停下來了", f"程式出錯：{type(ex).__name__}", kind="error")
         reason = f"程式出錯：{ex}"
     finally:
         kb.restore()
@@ -1626,6 +1600,9 @@ def main(argv=None):
         except OSError as ex:
             log.line(f"  [記工坊紀錄失敗] {ex}")
     log.say(f"收工：{reason}")
+    if reason.startswith("做滿"):          # 自己收工才報；體力用完、卡住都另外通知過了
+        notify("工坊收工", f"{reason}：交了 {bot.stats['交單']} 張單，拿到 {bot.coins} 家園幣",
+               kind="done")
     log.finish(bot.stats, reason)
     pack(report, reason, bot.stats, always=args.dry_run or problem)
     return 0

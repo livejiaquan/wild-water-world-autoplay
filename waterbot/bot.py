@@ -25,6 +25,7 @@ import signal
 import sys
 import time
 
+import alerts
 from detect import Screen, classify
 from keys import Keys
 from ocr import ocr
@@ -176,15 +177,12 @@ def pick_window(name_hint, verbose=False):
     return cand[0]
 
 
-def notify(title, msg):
-    """跳一個 macOS 通知。人不在電腦前時，這是唯一會被看到的提示。"""
-    try:
-        subprocess.run(
-            ["osascript", "-e",
-             f'display notification {json.dumps(msg)} with title {json.dumps(title)}'],
-            capture_output=True, timeout=5)
-    except Exception:            # noqa: BLE001 — 通知失敗不該影響主流程
-        pass
+TITLE = "自動刷關"
+
+
+def notify(title, msg, kind="stuck"):
+    """Mac 通知，有設定的話手機也收得到。哪幾種要通知，在介面的「通知」分頁選。"""
+    return alerts.send(kind, title, msg)
 
 
 def keep_awake():
@@ -453,6 +451,7 @@ def main():
             if win is None:
                 reason = "遊戲視窗消失"
                 log.say("遊戲視窗不見了（關掉或最小化？），停止。")
+                notify(TITLE, f"停下來了：{reason}")
                 break
 
             try:
@@ -460,6 +459,7 @@ def main():
             except RuntimeError as e:
                 reason = f"截圖失敗: {e}"
                 log.say(f"截圖失敗：{e}")
+                notify(TITLE, f"停下來了：{reason}")
                 break
 
             scale = img_scale(win, img)
@@ -515,6 +515,7 @@ def main():
                 reason = f"卡在 {s.state} 超過 {args.max_stuck:.0f} 秒"
                 log.say(f"卡在 {s.state} 太久，停下來讓人看看。")
                 log.snapshot(img, "stuck", items, f"卡在 {s.state}")
+                notify(TITLE, f"停下來了：{reason}，請看一下遊戲畫面")
                 break
 
             # ---- 剛點過：畫面還沒離開原狀態就繼續快速等，不重複點 ----
@@ -584,7 +585,7 @@ def main():
                                    "點擊沒有讓畫面前進", every=300)
                     log.action(s.state, s.stage, "（冷卻）", s.click, "")
                     if not warned_stuck:
-                        notify("瘋狂水世界 自動刷關",
+                        notify(TITLE,
                                "點了很多次畫面都沒變，可能需要看一下")
                         warned_stuck = True
                     nap(STUCK_COOLDOWN)
@@ -611,7 +612,7 @@ def main():
                     tag = f"（第 {ineffective} 次沒反應）" if ineffective else ""
                     log.say(f"{s.state:<13} 點了「{label}」@螢幕({gx},{gy}){tag}")
                     if ineffective >= INEFFECTIVE_BEFORE_WARN and not warned_stuck:
-                        notify("瘋狂水世界 自動刷關",
+                        notify(TITLE,
                                f"點了 {ineffective} 次畫面都沒變，可能需要看一下")
                         warned_stuck = True
                     log.action(s.state, s.stage, label, (gx, gy), s.note)
@@ -639,6 +640,7 @@ def main():
         log.say(f"程式出錯了：{e}")
         log.say(f"詳細堆疊寫在 {OUT}/run.log")
         log.exception("主迴圈", e)
+        notify(TITLE, f"程式出錯停下來了：{type(e).__name__}", kind="error")
         kb.restore()
         log.finish(stats, reason)
         return 2
@@ -656,6 +658,11 @@ def main():
     log.say("統計： " + "  ".join(f"{k}×{v}" for k, v in
                                 sorted(stats.items(), key=lambda x: -x[1])))
     log.say(f"完整紀錄：{OUT}/run.log")
+    if reason.startswith("已達第"):          # 自己收工才報；卡住已經通知過，手動結束的人就在旁邊
+        known = [c for c in cleared if c]
+        got = (f"，這次通過 {len(cleared)} 關" if cleared else "，這次沒有通過新的關卡") + (
+            f"（第 {known[0]} → {known[-1]} 關）" if known else "")
+        notify(TITLE, f"收工：{reason}{got}", kind="done")
     kb.restore()
     log.finish(stats, reason)
     return 0

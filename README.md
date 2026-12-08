@@ -44,7 +44,9 @@ grinding, city war and the workshop share one Start / Pause / Stop bar; the
 last tab shows the records: per-stage time and attempts, and for the workshop
 the energy spent, orders delivered and coins earned per run. The
 workshop tab offers the same four run modes as `終端機版-工坊.command` and pins
-the order it is currently working on above the log. *Update* and *Check*
+the order it is currently working on above the log. The notifications tab
+picks which events (stuck, crashed, finished on its own, workshop energy) pop
+up on the Mac and, through the free ntfy app, on a phone. *Update* and *Check*
 buttons do what `更新程式.command` and `檢查環境.command` do. The interface only
 runs the same `bot.py` / `siege_bot.py` / `workshop_bot.py` in the background (pause is the
 PAUSE file, stop is the STOP file), so behaviour and logs are identical.

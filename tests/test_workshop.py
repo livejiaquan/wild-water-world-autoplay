@@ -842,7 +842,6 @@ def run(game, *argv):
         patch(B, "STOP_FILE", os.path.join(tmp, "STOP"))
         patch(B, "RECORD_FILE", os.path.join(tmp, "工坊紀錄.txt"))
         patch(B, "PAUSE_FILE", os.path.join(tmp, "PAUSE"))
-        patch(B, "NTFY_FILE", os.path.join(tmp, "none.txt"))
         patch(B, "time", FakeTime())
         patch(B, "grab", game.grab)
         patch(B, "img_scale", lambda win, img: 1.0)
@@ -856,7 +855,7 @@ def run(game, *argv):
         patch(B, "screens", lambda: [])
         patch(B, "find_windows", game.windows)
         patch(B, "pick_window", lambda hint: None if game.no_window else dict(game.window))
-        patch(B, "mac_notify", lambda t, m: game.notes.append((t, m)))
+        patch(B, "notify", lambda t, m, kind="stuck": game.notes.append((t, m)))
         patch(B, "keep_awake", lambda: None)
         patch(B, "Keys", FakeKeys)
         patch(W, "find_grid", game.find_grid)
@@ -868,7 +867,6 @@ def run(game, *argv):
         desk = os.path.join(tmp, "Desktop")
         patch(R, "PACK_DIR", desk)
         patch(R, "REVEAL", False)
-        os.environ.pop("WATERBOT_NTFY", None)
         B.running = True
         B.main(list(argv))
         for fn in sorted(os.listdir(desk)) if os.path.isdir(desk) else ():

@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
@@ -24,6 +25,7 @@ from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # 
                      Toggle, card, entry, font, link, mix, rounded_rect)
 
 sys.path.insert(0, WATERBOT)
+import alerts                      # noqa: E402
 CLEARS = os.path.join(ROOT, "通關紀錄.txt")
 WS_RECORD = os.path.join(ROOT, "工坊紀錄.txt")
 OUT = os.path.join(WATERBOT, "out")
@@ -55,7 +57,8 @@ WINDOW_TITLE = "刷關・城戰・工坊 控制台"
 
 TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊",
               "check": "檢查環境", "update": "更新程式"}
-MODES = ("stage", "siege", "workshop", "records")
+MODES = ("stage", "siege", "workshop", "records", "notify")
+PAGES = ("records", "notify")      # 只是看或設定的分頁，沒有東西可以「開始」
 # 工坊的四種跑法：(runner 用的代號, 按鈕上的字, 選到時下面的說明)
 WS_MODES = (
     ("look", "只看不點", "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。"
@@ -171,7 +174,7 @@ class App:
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄"], self.select_mode,
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄", "通知"], self.select_mode,
                              width=LEFT_W, height=40)
         self.seg.pack(anchor="w", pady=(12, 12))
 
@@ -269,6 +272,8 @@ class App:
         self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
 
+        self._build_notify_page()
+
         # 通關紀錄 -----------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["records"] = f
@@ -287,6 +292,107 @@ class App:
             "workshop", f, records.summarize_workshop([]).keys(),
             ("時間", "花的體力", "交單", "家園幣", "每點體力"), (120, 80, 60, 70, 80))
         self.rec_frames["stage"].pack(fill="x")
+
+    def _build_notify_page(self):
+        """通知設定：送到哪裡（Mac／手機）、哪幾種事要通知、送一則測試。
+        存在 waterbot/out/notify.json，三種模式的程式每次要通知時都會重讀。"""
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["notify"] = f
+        cfg = alerts.load()
+        tk.Label(f, text="通知", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
+        tk.Label(f, text="人不在電腦前也知道它卡住、出錯或收工了。改了馬上生效，跑到一半也可以改。",
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(4, 10))
+
+        self.nf_mac = tk.BooleanVar(value=cfg["mac"])
+        self.nf_phone = tk.BooleanVar(value=cfg["phone"])
+        self.nf_topic = tk.StringVar(value=cfg["topic"])
+        self.nf_events = {k: tk.BooleanVar(value=cfg["events"].get(k, True))
+                          for k, _ in alerts.EVENTS}
+        Toggle(f, "Mac 右上角跳通知", self.nf_mac).pack(anchor="w")
+        Toggle(f, "手機也收到（用免費的 ntfy app）", self.nf_phone).pack(anchor="w", pady=(6, 0))
+
+        self.nf_box = tk.Frame(f, bg=CARD_HI, padx=12, pady=10)
+        row = tk.Frame(self.nf_box, bg=CARD_HI)
+        row.pack(fill="x")
+        tk.Label(row, text="頻道名稱", bg=CARD_HI, fg=MUTED, font=font(12)).pack(side="left")
+        entry(row, self.nf_topic, 20).pack(side="left", padx=(10, 0))
+        link(row, "複製", self.copy_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
+        link(row, "換一個", self.new_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
+        tk.Label(self.nf_box, text="手機裝 ntfy → 右上角＋ → 貼上這個頻道名稱 → Subscribe。"
+                                   "知道名稱的人都收得到，不要分享出去。",
+                 bg=CARD_HI, fg=MUTED, font=font(12), wraplength=LEFT_W - 80,
+                 justify="left").pack(anchor="w", pady=(8, 0))
+        self.nf_box_after = tk.Frame(f, bg=CARD)    # 放在手機框下面的東西都掛這裡，框收起來才不會亂序
+        self.nf_box_after.pack(anchor="w", fill="x")
+
+        g = self.nf_box_after
+        tk.Label(g, text="要通知哪些事", bg=CARD, fg=MUTED,
+                 font=font(12, "bold")).pack(anchor="w", pady=(12, 4))
+        for k, text in alerts.EVENTS:
+            Toggle(g, text, self.nf_events[k]).pack(anchor="w", pady=(0, 4))
+        row = tk.Frame(g, bg=CARD)
+        row.pack(anchor="w", fill="x", pady=(8, 0))
+        self.nf_test = RoundButton(row, "送一則測試通知", self.test_notify, ACCENT,
+                                   width=170, height=36, size=13, style="outline")
+        self.nf_test.pack(side="left")
+        self.nf_result = tk.Label(row, text="", bg=CARD, fg=MUTED, font=font(12),
+                                  wraplength=LEFT_W - 240, justify="left")
+        self.nf_result.pack(side="left", padx=(12, 0))
+
+        for v in (self.nf_mac, self.nf_phone, self.nf_topic, *self.nf_events.values()):
+            v.trace_add("write", lambda *_: self.save_notify())
+        self.show_phone_box()
+
+    def show_phone_box(self):
+        if self.nf_phone.get():
+            self.nf_box.pack(anchor="w", fill="x", pady=(8, 0), before=self.nf_box_after)
+        else:
+            self.nf_box.pack_forget()
+
+    def save_notify(self):
+        if self.nf_phone.get() and not self.nf_topic.get().strip():
+            self.nf_topic.set(alerts.new_topic())     # 第一次打開手機通知：直接給一個猜不到的名稱
+            return                                    # set 會再觸發一次存檔
+        self.show_phone_box()
+        try:
+            alerts.save({"mac": bool(self.nf_mac.get()), "phone": bool(self.nf_phone.get()),
+                         "topic": self.nf_topic.get().strip(),
+                         "events": {k: bool(v.get()) for k, v in self.nf_events.items()}})
+        except OSError as e:
+            self.nf_result.configure(text=f"存不起來：{e}", fg=RED)
+
+    def copy_topic(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.nf_topic.get().strip())
+        self.nf_result.configure(text="頻道名稱複製好了", fg=MUTED)
+
+    def new_topic(self):
+        if self.nf_topic.get().strip() and not messagebox.askokcancel(
+                "換頻道", "換了之後，手機要重新訂閱新的頻道名稱才收得到。要換嗎？"):
+            return
+        self.nf_topic.set(alerts.new_topic())
+
+    def test_notify(self):
+        if not (self.nf_mac.get() or self.nf_phone.get()):
+            self.nf_result.configure(text="Mac 和手機都關掉了，沒地方送", fg=AMBER)
+            return
+        self.nf_test.set_enabled(False)
+        self.nf_result.configure(text="送出中…", fg=MUTED)
+
+        def work():                      # 送手機要連網路，最多等 8 秒，不要卡住介面
+            res = alerts.send("test", "測試通知", "收到這則，代表通知設定好了")
+            self.root.after(0, lambda: self.test_done(res))
+        threading.Thread(target=work, daemon=True).start()
+
+    def test_done(self, res):
+        self.nf_test.set_enabled(True)
+        if res is True:
+            self.nf_result.configure(text="送出了，看一下手機", fg=GREEN)
+        elif res is None:
+            self.nf_result.configure(text="Mac 通知送出了（手機沒開）", fg=MUTED)
+        else:
+            self.nf_result.configure(text=f"手機送不出去：{res}", fg=RED)
 
     def _build_records(self, key, master, names, cols, widths):
         """紀錄分頁的一份內容：上面六格數字、下面一張表。回傳（數字的變數, 表格）。"""
@@ -435,10 +541,10 @@ class App:
             l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
         # 刷關／城戰／工坊跑起來後收起說明卡片，把空間讓給執行紀錄
         # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
-        hide = busy and task and self.mode != "records"
+        hide = busy and task and self.mode not in PAGES
         # 紀錄分頁沒有東西可以開始：待命時整列按鈕收起來，免得以為按了是看紀錄，結果開始刷關。
         # 有程式在跑的時候留著，才能在這頁暫停、結束。
-        bar = busy or self.mode != "records"
+        bar = busy or self.mode not in PAGES
         if bar != bool(self.ctrl_bar.winfo_manager()):
             if bar:
                 self.ctrl_bar.pack(side="bottom", fill="x", pady=(14, 0))

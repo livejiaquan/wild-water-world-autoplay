@@ -56,7 +56,7 @@ def run_case(tag, idle_seconds, seconds=5.0):
         bot.covered_by = lambda *a, **k: ["某個視窗/擋住了"]   # 永遠被擋
         bot.user_idle = lambda: idle_seconds
         bot.find_windows = lambda **k: [WIN]
-        bot.notify = lambda t, m: None
+        bot.notify = lambda t, m, kind="stuck": None
         bot.keep_awake = lambda: None
         bot.STOP_FILE = os.path.join(tmp, "STOP")
         bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None,
