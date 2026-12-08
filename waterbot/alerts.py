@@ -35,8 +35,11 @@ def load():
     try:
         with open(CONFIG, encoding="utf-8") as f:
             saved = json.load(f)
-        cfg.update({k: v for k, v in saved.items() if k != "events"})
-        cfg["events"].update(saved.get("events") or {})
+        if not isinstance(saved, dict):         # 檔案被改壞了：當成沒設定過，不要讓程式停掉
+            raise ValueError("notify.json 不是設定")
+        cfg.update({k: v for k, v in saved.items() if k in ("mac", "phone", "topic")})
+        if isinstance(saved.get("events"), dict):
+            cfg["events"].update(saved["events"])
     except (OSError, ValueError):
         # 還沒用介面設定過：沿用舊的 ntfy_topic.txt / WATERBOT_NTFY
         topic = os.environ.get("WATERBOT_NTFY", "").strip()
@@ -88,12 +91,15 @@ def send(kind, title, msg):
 
     回傳手機那邊的結果：None 沒開手機通知（或這種通知關掉了）、True 送出了、字串是失敗原因。
     """
-    cfg = load()
-    if kind != "test" and not cfg["events"].get(kind, True):
-        return None
-    if cfg.get("mac", True):
-        mac(title, msg)
-    topic = (cfg.get("topic") or "").strip()
-    if not (cfg.get("phone") and topic):
-        return None
-    return phone(topic, title, msg)
+    try:
+        cfg = load()
+        if kind != "test" and not cfg["events"].get(kind, True):
+            return None
+        if cfg.get("mac", True):
+            mac(title, msg)
+        topic = str(cfg.get("topic") or "").strip()
+        if not (cfg.get("phone") and topic):
+            return None
+        return phone(topic, title, msg)
+    except Exception as e:       # noqa: BLE001 — 三支主程式都直接呼叫這裡，通知出錯不能讓它們停掉
+        return f"{type(e).__name__}: {e}"

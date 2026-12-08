@@ -52,5 +52,13 @@ alerts.save(cfg)
 sent.clear()
 check("沒有頻道名稱不送手機", alerts.send("stuck", "t", "f") is None and sent == [])
 
+# 設定檔被改壞（是 JSON 但不是設定）：當成沒設定過，照樣送 Mac，不能讓主程式停掉
+for bad in ("[]", '"hello"', '{"events": 3, "topic": 5, "phone": true}'):
+    with open(alerts.CONFIG, "w", encoding="utf-8") as f:
+        f.write(bad)
+    sent.clear()
+    res = alerts.send("stuck", "t", "g")
+    check(f"設定檔壞掉（{bad[:12]}）也不會出錯", ("mac", "g") in sent and not isinstance(res, Exception))
+
 check("頻道名稱猜不到", alerts.new_topic() != alerts.new_topic())
 print("全部通過。")

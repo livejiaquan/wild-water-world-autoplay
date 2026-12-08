@@ -113,6 +113,7 @@ class App:
         self.started_at = None            # 這次按「開始」的時間，算「這次執行」用
         self.clears_mtime = None
         self.rec_view = "stage"           # 紀錄分頁現在看的是刷關還是工坊
+        self.collapsed = False            # 上面的設定卡片收起來了（把空間讓給執行紀錄）
         self.mode = "stage"
         self.ws_mode = self.ws_running = "look"
 
@@ -129,7 +130,7 @@ class App:
         atexit.register(lambda: self.run.stop(wait=True))
         self._style_table()
 
-        self.page = tk.Frame(root, bg=BG, padx=22, pady=18)
+        self.page = tk.Frame(root, bg=BG, padx=22, pady=14)
         self.page.pack(fill="both", expand=True)
         self._build_header()
         self._build_footer()      # 先固定在最下面，視窗縮小時才不會被擠掉
@@ -167,10 +168,10 @@ class App:
         top.pack(fill="x")
         left = tk.Frame(top, bg=BG)
         left.pack(side="left")
-        tk.Label(left, text=WINDOW_TITLE, bg=BG, fg=TEXT,
-                 font=font(22, "bold")).pack(anchor="w")
-        self.game_label = tk.Label(left, text="", bg=BG, fg=MUTED, font=font(12))
-        self.game_label.pack(anchor="w", pady=(2, 0))
+        # 不再放大標題（視窗標題列已經有了）：她的筆電視窗只有 500×600 左右，
+        # 大標題會把右邊的狀態擠出去，也佔掉執行紀錄的高度
+        self.game_label = tk.Label(left, text="", bg=BG, fg=MUTED, font=font(13))
+        self.game_label.pack(anchor="w", pady=(8, 0))
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
@@ -299,10 +300,9 @@ class App:
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["notify"] = f
         cfg = alerts.load()
-        tk.Label(f, text="通知", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
-        tk.Label(f, text="人不在電腦前也知道它卡住、出錯或收工了。改了馬上生效，跑到一半也可以改。",
+        tk.Label(f, text="卡住、出錯或收工時通知你。改了馬上生效。",
                  bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
-                 justify="left").pack(anchor="w", pady=(4, 10))
+                 justify="left").pack(anchor="w", pady=(0, 8))
 
         self.nf_mac = tk.BooleanVar(value=cfg["mac"])
         self.nf_phone = tk.BooleanVar(value=cfg["phone"])
@@ -316,11 +316,11 @@ class App:
         row = tk.Frame(self.nf_box, bg=CARD_HI)
         row.pack(fill="x")
         tk.Label(row, text="頻道名稱", bg=CARD_HI, fg=MUTED, font=font(12)).pack(side="left")
-        entry(row, self.nf_topic, 20).pack(side="left", padx=(10, 0))
+        entry(row, self.nf_topic, 17).pack(side="left", padx=(10, 0))
         link(row, "複製", self.copy_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
         link(row, "換一個", self.new_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
-        tk.Label(self.nf_box, text="手機裝 ntfy → 右上角＋ → 貼上這個頻道名稱 → Subscribe。"
-                                   "知道名稱的人都收得到，不要分享出去。",
+        tk.Label(self.nf_box, text="手機裝 ntfy → 右上角＋ → 貼上頻道名稱 → Subscribe。"
+                                   "知道名稱的人都收得到，不要給別人。",
                  bg=CARD_HI, fg=MUTED, font=font(12), wraplength=LEFT_W - 80,
                  justify="left").pack(anchor="w", pady=(8, 0))
         self.nf_box_after = tk.Frame(f, bg=CARD)    # 放在手機框下面的東西都掛這裡，框收起來才不會亂序
@@ -328,9 +328,12 @@ class App:
 
         g = self.nf_box_after
         tk.Label(g, text="要通知哪些事", bg=CARD, fg=MUTED,
-                 font=font(12, "bold")).pack(anchor="w", pady=(12, 4))
-        for k, text in alerts.EVENTS:
-            Toggle(g, text, self.nf_events[k]).pack(anchor="w", pady=(0, 4))
+                 font=font(12, "bold")).pack(anchor="w", pady=(10, 4))
+        box = tk.Frame(g, bg=CARD)                   # 兩欄，省高度
+        box.pack(anchor="w")
+        for i, (k, text) in enumerate(alerts.EVENTS):
+            Toggle(box, text, self.nf_events[k]).grid(row=i // 2, column=i % 2, sticky="w",
+                                                      padx=(0, 18), pady=(0, 4))
         row = tk.Frame(g, bg=CARD)
         row.pack(anchor="w", fill="x", pady=(8, 0))
         self.nf_test = RoundButton(row, "送一則測試通知", self.test_notify, ACCENT,
@@ -441,24 +444,27 @@ class App:
         head.pack(fill="x")
         tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold")).pack(side="left")
         link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
+        tk.Label(head, text="·", bg=CARD, fg=FAINT).pack(side="right", padx=8)
+        self.link_fold = link(head, "收起設定", self.toggle_fold, bg=CARD)
+        self.link_fold.pack(side="right")
         tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
         # 工坊在做哪張單：釘在紀錄上方，不會被後面的輸出洗掉。有內容才顯示
-        self.pin_bar = tk.Frame(inner, bg=mix(CARD, ACCENT, 0.10), padx=16, pady=8)
+        self.pin_bar = tk.Frame(inner, bg=mix(CARD, ACCENT, 0.10), padx=16, pady=6)
         self.pins = {}
         for key, color in (("goal", TEXT), ("stuck", AMBER), ("sum", ACCENT)):
             self.pins[key] = tk.Label(self.pin_bar, text="", bg=self.pin_bar["bg"], fg=color,
-                                      font=font(13), justify="left", anchor="w")
+                                      font=font(12), justify="left", anchor="w")
         self.pin_bar.bind("<Configure>", lambda e: [
             l.configure(wraplength=max(200, e.width - 36)) for l in self.pins.values()])
         body = tk.Frame(inner, bg="#0a0e13")
         body.pack(fill="both", expand=True)
         self.log_body = body
         self.log = tk.Text(body, height=6, wrap="word", state="disabled",
-                           font=(MONO, 12), relief="flat", bd=0,
+                           font=(MONO, 11), relief="flat", bd=0,
                            background="#0a0e13", foreground="#c9d4df",
                            insertbackground=TEXT, padx=16, pady=12,
                            selectbackground=mix(CARD, ACCENT, 0.35),
-                           highlightthickness=0, spacing1=2)
+                           highlightthickness=0, spacing1=1)
         self.log.tag_configure("head", foreground=ACCENT)
         self.log.tag_configure("warn", foreground=AMBER)
         # 捲軸：觸控板滑不動時也能拖。用深色樣式，免得在深色底上很突兀
@@ -541,7 +547,16 @@ class App:
             l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
         # 刷關／城戰／工坊跑起來後收起說明卡片，把空間讓給執行紀錄
         # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
-        hide = busy and task and self.mode not in PAGES
+        # 跑完**不會**自己展開：使用者回報出錯停下來時卡片彈回來，紀錄被擠成一小條，
+        # 來不及看發生什麼事。要再看設定就點上面的分頁，或紀錄右上角的「顯示設定」。
+        hide = self.collapsed and self.mode not in PAGES
+        self.link_fold.configure(text="顯示設定" if hide else "收起設定")
+        log = busy or self.mode != "notify"
+        if log != bool(self.right.winfo_manager()):
+            if log:
+                self.right.pack(side="top", fill="both", expand=True, pady=(14, 0))
+            else:
+                self.right.pack_forget()
         # 紀錄分頁沒有東西可以開始：待命時整列按鈕收起來，免得以為按了是看紀錄，結果開始刷關。
         # 有程式在跑的時候留著，才能在這頁暫停、結束。
         bar = busy or self.mode not in PAGES
@@ -564,10 +579,16 @@ class App:
         self.mode_frames[self.mode].pack(fill="x")
         what = TASK_NAMES.get(self.mode, "刷關")
         self.btn_start.set_text(f"▶  開始{what}")
+        # 點分頁 = 想看這一頁的設定，展開；正在跑的時候維持收起，紀錄才看得到
+        self.collapsed = self.run.running and self.run.kind in TASKS
         self.sync_buttons()
         self.show_game()                # 上面那行遊戲狀態的說法跟分頁有關
         if self.mode == "records":
             self.refresh_records(force=True)
+
+    def toggle_fold(self):
+        self.collapsed = not self.collapsed
+        self.sync_buttons()
 
     def select_rec_view(self, i):
         self.rec_view = ("stage", "workshop")[i]
@@ -612,6 +633,7 @@ class App:
         self.started_at = datetime.now()
         self.write(f"──── {self.started_at:%H:%M:%S} 開始{TASK_NAMES[tab]} ────")
         self.set_status(f"{TASK_NAMES[tab]}中", GREEN)
+        self.collapsed = True
         self.sync_buttons()
 
     def on_pause(self):
