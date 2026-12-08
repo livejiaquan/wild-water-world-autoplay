@@ -520,15 +520,32 @@ def read_energy(items, grid):
 def reward_badge(img, grid):
     """訂單列最左邊的獎勵區箱子上有沒有紅色數字（有東西可以拿）。
 
-    錄影 18 張：有紅點的 0.039–0.041，訂單列捲走、看不到箱子的 0.000–0.002。
+    看的是箱子右上角那顆紅色菱形：大小、位置都要對，不是只算紅色有多少。
+    原本只算紅色比例（> 0.015 就算有），結果她 12/8 那次沒有獎勵箱、
+    第一張訂單是海鮮披薩，披薩上的紅色加上客人的紅頭髮就超過門檻，
+    程式一直去點不存在的箱子，點三次沒反應就收工。
+
+    實測（格寬為單位）：
+      真的紅點 8 張：面積 0.054–0.060、寬高 0.29–0.32、中心在 (0.55–0.56, 0.32–0.34)
+      披薩＋紅頭髮 8 張：最大一塊面積 ≤ 0.037，中心在最上緣（y ≤ 0.11）或最下緣（0.87）
     """
     xa, ya, xb, yb = grid.box(-0.3, -2.0, 0.9, -0.9)
     crop = img[max(ya, 0):max(yb, 0), max(xa, 0):max(xb, 0)]
     if crop.size == 0:
         return False
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    return _hsv_frac(hsv, 160, 180, 150, 255, 150, 255) \
-        + _hsv_frac(hsv, 0, 8, 150, 255, 150, 255) > 0.015
+    H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    red = (((H >= 160) | (H <= 8)) & (S >= 150) & (V >= 150)).astype(np.uint8)
+    red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(red)
+    if n <= 1:
+        return False
+    i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    w, h, area = (st[i, cv2.CC_STAT_WIDTH] / grid.cw, st[i, cv2.CC_STAT_HEIGHT] / grid.cw,
+                  st[i, cv2.CC_STAT_AREA] / grid.cw ** 2)
+    cx, cy = cen[i][0] / crop.shape[1], cen[i][1] / crop.shape[0]
+    return bool(0.042 <= area <= 0.09 and 0.22 <= w <= 0.42 and 0.22 <= h <= 0.42
+                and 0.35 <= cx <= 0.80 and 0.18 <= cy <= 0.60)
 
 
 # ---------------------------------------------------------------- 訂單列

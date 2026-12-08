@@ -80,6 +80,13 @@ check("reward_box：每一格的種類", rows,
        "⚡w⚡o⚡ww", "w#www##", "#######"])
 check("reward_box：獎勵區有紅點", W.reward_badge(img, g), True)
 check("board_busy：訂單列捲走了，看不到獎勵區", W.reward_badge(*load("board_busy")[:1], grid_of("board_busy")), False)
+# 她 12/8 20:28 那次：沒有獎勵箱，最左邊是海鮮披薩的訂單和紅頭髮的客人。
+# 舊判斷只算紅色有多少，把披薩當成獎勵箱的紅點，點了三次沒反應就收工
+check("mac_pizza_order：披薩和紅頭髮不是獎勵箱的紅點",
+      W.reward_badge(load("mac_pizza_order")[0], grid_of("mac_pizza_order")), False)
+check("有獎勵箱的 8 張都還認得", [W.reward_badge(load(n)[0], grid_of(n)) for n in
+      ("after_deliver", "after_produce", "fish_selected", "gen_selected", "idle", "merged_l2",
+       "order_done", "reward_box")], [True] * 8)
 check("reward_box：訂單 +32、+38", [o.reward for o in W.read_orders(img, items, g)], [32, 38])
 check("reward_box：沒選東西", W.read_info(items, g).none, True)
 
