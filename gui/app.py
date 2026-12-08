@@ -19,6 +19,7 @@ from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records                     # noqa: E402
+from mascot import MascotLane     # noqa: E402
 from runner import ROOT, TASKS, WATERBOT, Runner   # noqa: E402
 from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # noqa: E402
                      GREEN, MONO, MUTED, RED, TEXT, RoundButton, Segmented,
@@ -148,6 +149,35 @@ class App:
         self.refresh_game()
         self.refresh_records()
         self.tick()
+
+        # 鯊鯊和蕉蕉：哪裡有空位就站哪裡。視窗夠寬時在右上角（狀態膠囊下面、
+        # 分頁列右邊，踩著下面卡片的上框）；太窄就改到「執行紀錄」標題列中間，
+        # 踩著標題和紀錄之間的分隔線。兩個都放不下就不出來
+        self.mascot_top = MascotLane(self.page)
+        self.mascot_log = MascotLane(self.log_head, bg=CARD, scale=0.74)
+        for w in (self.page, self.left, self.seg, self.log_head, self.link_fold):
+            w.bind("<Configure>", lambda e: self.root.after_idle(self._place_mascot), add="+")
+
+    def _place_mascot(self):
+        x0 = self.seg.winfo_x() + self.seg.winfo_width() + 8
+        x1 = self.left.winfo_x() + self.left.winfo_width()
+        y0 = self.pill.master.winfo_y() + self.pill.winfo_y() + self.pill.winfo_height() + 2
+        y1 = self.left.winfo_y()
+        if x1 - x0 >= 100 and y1 - y0 >= 50:
+            self.mascot_log.place_forget()
+            self.mascot_top.place(x=x0, y=y0, width=x1 - x0, height=y1 - y0)
+            return
+        self.mascot_top.place_forget()
+        # 標題列有 padding，畫布要蓋到上下邊才能踩在分隔線上。
+        # place 的座標會自動加上 padding，所以要先扣回來
+        px, py = int(self.log_head["padx"]), int(self.log_head["pady"])
+        lx0 = self.log_title.winfo_x() + self.log_title.winfo_width() + 16
+        lx1 = self.link_fold.winfo_x() - 16
+        if lx1 - lx0 >= 100:
+            self.mascot_log.place(x=lx0 - px, y=-py, width=lx1 - lx0,
+                                  height=self.log_head.winfo_height())
+        else:
+            self.mascot_log.place_forget()
 
     # ---- 版面 -----------------------------------------------------
     def _style_table(self):
@@ -442,7 +472,9 @@ class App:
         outer.pack(fill="both", expand=True)
         head = tk.Frame(inner, bg=CARD, padx=16, pady=10)
         head.pack(fill="x")
-        tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold")).pack(side="left")
+        self.log_head = head
+        self.log_title = tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold"))
+        self.log_title.pack(side="left")
         link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
         tk.Label(head, text="·", bg=CARD, fg=FAINT).pack(side="right", padx=8)
         self.link_fold = link(head, "收起設定", self.toggle_fold, bg=CARD)
