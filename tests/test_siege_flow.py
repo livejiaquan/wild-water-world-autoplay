@@ -35,13 +35,16 @@ from siege import Fleet, SiegeScreen   # noqa: E402
 
 W, H = 900, 1600
 TARGET_AT, GO_AT, SEND_AT = (40, 400), (480, 900), (470, 1050)
+CLOSE_AT = (850, 200)
 CENTER_AT = (int(siege.CITY_CENTER[0] * W), int(siege.CITY_CENTER[1] * H))
 ROW_Y = (300, 500, 700)
 
 
 class FakeGame:
-    def __init__(self, go_ever_opens=True, centred=True, near=True):
+    def __init__(self, go_ever_opens=True, centred=True, near=True, panel=False):
         self.kind = "map"
+        self.panel = panel            # 地圖左下角讀得到「我的艦隊」、艦隊視窗有 ✕（新流程）
+        self.map_lies = False         # 地圖寫空閒，進去卻讀不到狀態
         self.centred = centred        # 鏡頭是否精準對準城市
         self.near = near              # 沒精準對準，但正中央還點得到城市
         self.go_ever_opens = go_ever_opens
@@ -60,8 +63,12 @@ class FakeGame:
                     if x["repair"] == 0:
                         x.update(status="idle", bar=0.99)
             if self.kind == "map":
+                mf = None
+                if self.panel:
+                    mf = ["timer" if x["repair"] or x["status"] == "marching" else x["status"]
+                          for x in self.f]
                 return SiegeScreen("map", targets={"防守堡壘F2": TARGET_AT},
-                                   size=(W, H))
+                                   size=(W, H), map_fleets=mf)
             if self.kind == "city":
                 return SiegeScreen("city", city="堡壘F2",
                                    buttons={"前往": GO_AT, "守軍": (300, 900)},
@@ -71,12 +78,13 @@ class FakeGame:
                 damaged = x["status"] == "idle" and x["bar"] < 0.97
                 fleets.append(Fleet(
                     index=i + 1, anchor_y=ROW_Y[i],
-                    status="timer" if x["repair"] else x["status"],
+                    status=("timer" if x["repair"] or x["status"] == "marching"
+                            else "unknown" if self.map_lies else x["status"]),
                     timer=x["repair"] or None,
                     repair_at=(620, ROW_Y[i]) if damaged else None,
                     bar=x["bar"], selected=x["sel"], tap_at=(100, ROW_Y[i])))
             return SiegeScreen("fleets", fleets=fleets, send_at=SEND_AT,
-                               size=(W, H))
+                               close_at=CLOSE_AT if self.panel else None, size=(W, H))
 
     def tap(self, at):
         with self.lock:
@@ -97,6 +105,8 @@ class FakeGame:
                         x.update(repair=3, sel=False)
                     elif at == (100, y):
                         x["sel"] = not x["sel"]
+                if at == CLOSE_AT and self.panel:
+                    self.kind = "map"
                 if at == SEND_AT:
                     for x in self.f:
                         if x["sel"]:
@@ -109,7 +119,7 @@ class FakeGame:
 REAL_PLAN = siege.plan
 
 
-def run(game, seconds=3.0, target=None):
+def run(game, seconds=3.0, target=None, extra=()):
     """用假遊戲跑真正的 main()。回傳 (是否收工, 印出來的訊息)。"""
     tmp = tempfile.mkdtemp()
     said = []
@@ -118,6 +128,10 @@ def run(game, seconds=3.0, target=None):
         siege_bot.STOP_FILE = os.path.join(tmp, "STOP")
         siege_bot.SETTLE = 0.02
         siege_bot.CENTRE_MISS_PAUSE = 0.02
+        siege_bot.HOLD_AFTER_LEAVE = 0.05
+        # 假遊戲預設讀不到左下角「我的艦隊」（panel=False）：隔多久進去看一次縮短，
+        # 這些情境要驗的是派兵本身
+        siege_bot.PEEK_EVERY = 0.05
         siege_bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None,
                                                  SIGINT=2)
         siege_bot.pick_window = lambda app: {"pid": 1, "wid": 1, "owner": "水世界",
@@ -140,7 +154,7 @@ def run(game, seconds=3.0, target=None):
             return act
         siege.plan = fast_plan
 
-        sys.argv = ["siege_bot.py", "--until", "23:59"]
+        sys.argv = ["siege_bot.py", "--until", "23:59", *extra]
         if target:
             sys.argv += ["--target", target]
         done = threading.Event()
@@ -231,6 +245,76 @@ print(f"點了 {len(game.log)} 下，其中前往 {gos} 次")
 check("不會無限繞圈，自己停下來", finished, True)
 check("前往最多按幾次就放棄", gos <= siege_bot.GO_WITHOUT_DIALOG + 1, True)
 check("有跳通知請人看", any(s[0] == "通知" for s in said), True)
+
+# ---- 留在地圖上：左下角「我的艦隊」有一支空閒中才去點城市 ----
+def taps(game, at):
+    return sum(1 for _, a in game.log if a == at)
+
+
+print("\n── 留在地圖：三支都在忙，什麼都不點 ──")
+game = FakeGame(panel=True)
+for x in game.f:
+    x.update(status="garrison", bar=0.99, sel=False)
+finished, _ = run(game, seconds=1.0)
+check("一下都沒點", game.log, [])
+
+print("\n── 留在地圖：有空閒的才進去，派完回地圖就不再點 ──")
+game = FakeGame(panel=True)
+finished, _ = run(game)
+common(game)
+check("沒事做的時候沒有留在艦隊視窗裡", game.kind, "map")
+check("兩支都派出去之後就不再點（最後一下是出征）", game.log[-1][1], SEND_AT)
+check("出征完不會又白進去一次艦隊視窗（從沒按過 ✕）", taps(game, CLOSE_AT), 0)
+check("進艦隊視窗兩次：第一次修一支派一支，第二次派修好的那支", taps(game, GO_AT), 2)
+
+print("\n── 留在地圖：只有一支受損的空閒 → 進去按維修 → ✕ 回地圖 → 修好再進去派 ──")
+game = FakeGame(panel=True)
+game.f[1].update(status="garrison")
+finished, _ = run(game)
+order = [at for _, at in game.log]
+check("按了維修", (620, ROW_Y[0]) in order, True)
+check("維修後按 ✕ 回地圖（不留在視窗裡等）",
+      CLOSE_AT in order and order.index(CLOSE_AT) > order.index((620, ROW_Y[0])), True)
+check("修好後再進去派出去", game.f[0]["sent"], 1)
+check("沒有在受損狀態被派出", any(x.get("damaged_when_sent") for x in game.f), False)
+check("駐防中的兩支沒被動到", (game.f[1]["sent"], game.f[2]["sent"]), (0, 0))
+
+print("\n── 留在地圖：使用者自己點開城市彈窗，程式不搶著按前往 ──")
+game = FakeGame(panel=True)
+for x in game.f:
+    x.update(status="garrison", bar=0.99, sel=False)
+game.kind = "city"
+finished, _ = run(game, seconds=1.0)
+check("沒按前往", taps(game, GO_AT), 0)
+
+print("\n── 留在地圖：地圖寫空閒、進去卻沒有能派的 → 回地圖，不會一直開開關關 ──")
+siege_bot.HOLD_NOTHING_DONE = 0.6
+game = FakeGame(panel=True)
+game.f[0].update(bar=0.99, sel=False)
+game.map_lies = True
+finished, _ = run(game, seconds=1.3)
+check("有進去看、也有回地圖", (taps(game, CENTER_AT) >= 1, taps(game, CLOSE_AT) >= 1), (True, True))
+check("1.3 秒內最多進去 3 次（每次隔 0.6 秒）", taps(game, CENTER_AT) <= 3, True)
+check("讀不到狀態的艦隊沒被派出去", taps(game, SEND_AT), 0)
+
+print("\n── 讀不到「我的艦隊」那一排：隔一陣子進去看一次，不會整場不派 ──")
+game = FakeGame(panel=True)
+real_screen = game.screen
+def no_panel():
+    s = real_screen()
+    s.map_fleets = None
+    return s
+game.screen = no_panel
+finished, _ = run(game)
+check("完好的第二支還是有派出去", game.f[1]["sent"] >= 1, True)
+check("沒有在受損狀態被派出", any(x.get("damaged_when_sent") for x in game.f), False)
+
+print("\n── --wait-in-dialog：舊的做法，三支都在忙也進艦隊視窗裡等 ──")
+game = FakeGame(panel=True)
+for x in game.f:
+    x.update(status="garrison", bar=0.99, sel=False)
+finished, _ = run(game, seconds=1.0, extra=("--wait-in-dialog",))
+check("進了艦隊視窗、沒有按 ✕", (game.kind, taps(game, CLOSE_AT)), ("fleets", 0))
 
 print()
 if fails:

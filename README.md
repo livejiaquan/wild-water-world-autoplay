@@ -56,8 +56,12 @@ city at the centre of the screen, repairing damaged ones first. Before
 starting, the player puts the camera on the target city (tap it in the
 left-hand list, then 前往). The bot then taps the centre of the screen to
 open the city popup, taps 前往, and in the fleet dialog repairs damaged
-fleets, selects intact idle ones and sends them; with nothing available it
-waits out the timers in the dialog. It never reads the left-hand list, which
+fleets, selects intact idle ones and sends them. It stays on the map between
+rounds so the player can watch how many enemies are still coming: it only
+opens the city when the 我的艦隊 strip at the bottom left shows an idle
+fleet, and closes the fleet dialog with its ✕ when nothing can be sent or
+repaired (if the strip cannot be read it looks in every 20 seconds;
+`--wait-in-dialog` restores the old behaviour of waiting inside the dialog). It never reads the left-hand list, which
 is often longer than the screen. If tapping the centre stops opening the
 popup, it notifies the player to move the camera back and keeps trying.
 The 城市爭奪戰 overview panel is closed with its ✕, reward screens are

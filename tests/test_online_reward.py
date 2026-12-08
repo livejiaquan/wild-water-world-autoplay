@@ -175,6 +175,7 @@ def run(game, seconds, extra=()):
         siege_bot.STOP_FILE = os.path.join(tmp, "STOP")
         siege_bot.PAUSE_FILE = os.path.join(tmp, "PAUSE")
         siege_bot.SETTLE = 0.02
+        siege_bot.PEEK_EVERY = siege_bot.HOLD_AFTER_LEAVE = 0.05   # 這裡驗的是領獎，派兵不要被拖慢
         siege_bot.MAX_TAPS_PER_MIN = 10_000   # 假遊戲點很快，不要被每分鐘上限擋住
         siege_bot.REWARD_RECHECK = 0.3
         siege_bot.REWARD_OPEN_RETRY = 0.3

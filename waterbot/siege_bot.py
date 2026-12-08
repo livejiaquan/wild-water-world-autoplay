@@ -11,7 +11,9 @@
     地圖  → 點畫面正中央的城市 → 城市彈窗
     彈窗  → 按「前往」→ 選擇艦隊（鏡頭沒對準時前往只會移鏡頭，再點一次中央）
     艦隊  → 受損的按「維修」、完好空閒的勾選 → 出征
-           → 都在忙就留在視窗裡等倒數
+           → 都在忙就按 ✕ 回地圖（--wait-in-dialog：留在視窗裡等倒數）
+    平常留在地圖上，讓使用者看得到還有多少敵人來打（要不要換一座城守是人判斷的）。
+    地圖左下角「我的艦隊」有一支寫「空閒中」，才去點城市 → 前往。
     在線獎勵（每天 7 檔，領完一檔才開始算下一檔的時間）：
            開始時、以及面板上倒數到了，在地圖上點「城戰」圖示打開面板
            → 有可以領的寶箱就點 → 點掉「恭喜獲得」→ 記下一檔的倒數 → ✕ 關面板
@@ -56,6 +58,10 @@ REWARD_EMPTY_MAX = 3    # 連續幾次都這樣，就當今天領完了，不再
 REWARD_TAP_MAX = 3      # 同一次面板點寶箱幾次都沒跳「恭喜獲得」，先關面板回去派兵
 REWARD_OPEN_WAIT = 4    # 點城戰圖示後幾秒內要看到面板，不然算沒打開
 REWARD_OPEN_FAILS = 2   # 連續幾次沒打開，這次執行就不領了（不能讓領獎拖累派兵）
+OPENING_FOR = 8         # 點了正中央之後幾秒內，城市彈窗出來就按前往（之後出現的彈窗當成使用者自己開的）
+PEEK_EVERY = 20         # 地圖上讀不到「我的艦隊」那一排時，每隔幾秒進艦隊視窗看一次
+HOLD_AFTER_LEAVE = 4    # 剛從艦隊視窗回地圖，等幾秒讓左下角的狀態更新再看
+HOLD_NOTHING_DONE = 20  # 地圖寫空閒、進去卻沒有能派能修的：隔幾秒再進去，不要一直開開關關
 
 running = True
 
@@ -81,6 +87,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只說它想做什麼，不點")
     ap.add_argument("--no-online-reward", action="store_true",
                     help="不要自動領城戰在線獎勵")
+    ap.add_argument("--wait-in-dialog", action="store_true",
+                    help="舊的做法：沒有可派的艦隊時留在選擇艦隊視窗裡等，不回地圖")
     args = ap.parse_args()
 
     if args.target and not siege.split_target(args.target):
@@ -113,6 +121,8 @@ def main():
     log.say("只派耐久滿的艦隊；受損的按維修等它修好（不加速、不花鑽石）")
     if kb.ok:
         log.say("按 空白鍵 暫停／繼續，按 q 結束")
+    if not args.wait_in_dialog:
+        log.say("平常留在地圖上；左下角「我的艦隊」有一支空閒中才點城市 → 前往")
     if not args.no_online_reward:
         log.say("會順便領城戰在線獎勵（倒數到了才打開面板，不影響派兵）")
     if args.dry_run:
@@ -147,6 +157,12 @@ def main():
     open_fails = 0           # 連續幾次點了城戰圖示卻沒打開面板
     attack_shot = False      # 這次執行有沒有存過「按進攻」的圖
     blocked_note = None      # 上次說過的「被蓋住」（不重複洗版）
+    stay = not args.wait_in_dialog
+    opening_until = 0.0      # 程式自己點了正中央，這個時間之前出現的城市彈窗可以按前往
+    hold_until = 0.0         # 剛從艦隊視窗回地圖，這個時間之前先不要再進去
+    next_peek = 0.0          # 讀不到「我的艦隊」那一排時，下次進去看的時間
+    did_in_dialog = False    # 這次進艦隊視窗有沒有派出去或按維修
+    map_sig = None           # 上次寫進 log 的「我的艦隊」讀值
 
     def nap_until_stop(seconds):
         """睡一段時間，切小段檢查 STOP 檔。回傳 False 代表要收工。"""
@@ -265,10 +281,26 @@ def main():
             if unknown_warned:
                 log.say("✅ 回到看得懂的畫面，繼續")
             unknown_since, unknown_warned = None, False
+        # 要不要去開城市：左下角有一支空閒中才去。讀不到那一排就每隔一陣子進去看一次
+        # （不能因為讀不到就整場都不派）。程式自己剛點了正中央的那幾秒一律算要。
+        now = time.time()
+        mf = screen.map_fleets
+        if screen.kind == "map" and mf != map_sig:
+            map_sig = mf
+            log.line("地圖上的我的艦隊：" + ("讀不到" if not mf else "／".join(mf)))
+        if now < opening_until:
+            may_open = True
+        elif now < hold_until:
+            may_open = False
+        elif mf:
+            may_open = "idle" in mf
+        else:
+            may_open = screen.kind == "map" and now >= next_peek
         act = siege.plan(screen, args.target, middle,
                          camera_on_city=camera_on_city,
                          center_tries=center_tries, centre_only=True,
-                         open_panel=time.time() >= next_reward)
+                         open_panel=time.time() >= next_reward,
+                         stay_on_map=stay, may_open=may_open)
 
         # 寶箱點了好幾次都沒反應（可能認錯了寶箱）：不要卡在這裡，先回去派兵
         if act.why.startswith("城戰在線獎勵可以領了") and chest_taps >= REWARD_TAP_MAX:
@@ -384,8 +416,14 @@ def main():
         if act.why.startswith("出征"):
             sends += sum(f.ready and f.selected for f in screen.fleets)
             camera_on_city = True          # 出征完鏡頭還停在城市上
+            # 出征完視窗自己關掉回地圖：先等左下角的狀態更新，不要馬上又點進去
+            hold_until, opening_until, did_in_dialog = time.time() + HOLD_AFTER_LEAVE, 0.0, False
         elif "維修" in act.why:
             repairs += 1
+            did_in_dialog = True
+        elif act.why.endswith("按 ✕ 回地圖"):
+            hold_until = time.time() + (HOLD_AFTER_LEAVE if did_in_dialog else HOLD_NOTHING_DONE)
+            opening_until, did_in_dialog = 0.0, False
         elif act.why.startswith("打開城戰面板"):
             next_reward = time.time() + REWARD_OPEN_RETRY   # 沒打開的話晚點再試
             opening_at = time.time()
@@ -405,6 +443,9 @@ def main():
                     reason = "看到 STOP 檔"
                     break
         elif act.why.startswith("鏡頭已經在城市上"):
+            if time.time() >= opening_until:      # 連點的時候不往後延，免得讀不到那一排時點個不停
+                opening_until = time.time() + OPENING_FOR
+            next_peek = time.time() + PEEK_EVERY
             centre_misses += 1
             if centre_misses >= CENTRE_MISS_WARN:
                 if not centre_warned:

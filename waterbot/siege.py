@@ -310,6 +310,9 @@ class SiegeScreen:
     titled: bool = True           # 城市彈窗有讀到「城市：」標題
     online: "OnlineReward | None" = None   # 城市爭奪戰面板裡的「城戰在線獎勵」那一排
     war_icon: tuple | None = None # 地圖上方「城戰」圖示（點了開城市爭奪戰面板）
+    # 地圖左下角「我的艦隊」那一排每支的狀態（idle / timer / garrison / busy），
+    # 由左到右；None 代表沒找到那一排
+    map_fleets: list | None = None
 
 
 def _read_title(img, title, ocr_fn):
@@ -345,6 +348,79 @@ def _close_x(img, top_y):
     if len(xs) >= 40:
         return int(xs.mean()) + x0, int(ys.mean()) + y0
     return int(0.88 * w), int(top_y)
+
+
+def _dialog_close(img, title):
+    """選擇艦隊視窗右上角的白色 ✕。回傳位置，找不到回 None。
+
+    標題列是紫色底，上面只有「選擇艦隊」四個字和 ✕ 是白的，所以在標題那一列、
+    標題字的右邊找最靠右的白色色塊。用顏色找而不是固定比例：她的 Mac 視窗
+    左右有黑邊，視窗裡的對話框比手機錄影窄。"""
+    h, w = img.shape[:2]
+    tx, ty = int(title[1]), int(title[2])
+    y0, y1 = max(0, ty - int(0.018 * h)), min(h, ty + int(0.018 * h))
+    x0 = min(w - 1, tx + int(0.12 * w))
+    hsv = cv2.cvtColor(img[y0:y1, x0:], cv2.COLOR_BGR2HSV)
+    white = ((hsv[..., 1] <= 50) & (hsv[..., 2] >= 225)).astype(np.uint8)
+    n, _, st, cen = cv2.connectedComponentsWithStats(white)
+    side = y1 - y0
+    best = None
+    for i in range(1, n):
+        bw, bh, area = st[i, cv2.CC_STAT_WIDTH], st[i, cv2.CC_STAT_HEIGHT], st[i, cv2.CC_STAT_AREA]
+        # ✕ 大約是正方形、佔了標題列高度的一大半；細線和雜點不算
+        if bh < 0.4 * side or not 0.6 <= bw / bh <= 1.6 or area < 0.15 * bw * bh:
+            continue
+        if best is None or cen[i][0] > cen[best][0]:
+            best = i
+    if best is None:
+        return None
+    return int(x0 + cen[best][0]), int(y0 + cen[best][1])
+
+
+MY_FLEETS = ("我的", "艦隊", "舰队", "我的艦隊", "我的舰队")
+MAP_IDLE_RE = re.compile(r"空.{0,2}中")      # 低解析度實測讀成「空閱中」「空開中」
+
+
+def read_map_fleets(img, items, ocr_fn=ocr):
+    """地圖左下角「我的艦隊」那一排：每支艦隊頭像下面寫著 空閒中／駐防中／倒數。
+
+    回傳由左到右的狀態（idle / timer / garrison / busy）；找不到那一排回 None。
+    用「我的 艦隊」那兩個字定位，把它左邊那一條裁出來放大重讀。實測三張圖
+    （手機錄影 444 寬、664 寬、她的 Mac 1182 寬）放大後三支都讀得到；
+    整張直接讀的話 444 寬那張一支都讀不到。"""
+    h, w = img.shape[:2]
+    marks = [(cx, cy) for t, cx, cy, c in items
+             if re.sub(r"\s+", "", t) in MY_FLEETS and cy / h > 0.6 and cx / w < 0.65]
+    if not marks:
+        return None
+    ax = min(m[0] for m in marks)
+    ay = sum(m[1] for m in marks) / len(marks)
+    y0, y1 = max(0, int(ay - 0.005 * h)), min(h, int(ay + 0.035 * h))
+    x1 = int(ax - 0.03 * w)
+    if x1 < 0.1 * w or y1 <= y0:
+        return None
+    best = []
+    for z in (4, 3, 5):
+        band = cv2.resize(img[y0:y1, 0:x1], None, fx=z, fy=z, interpolation=cv2.INTER_CUBIC)
+        got = []
+        for text, cx, cy, conf in ocr_fn(band):
+            t = re.sub(r"\s+", "", text)
+            if MAP_IDLE_RE.search(t) or any(k in t for k in IDLE_WORDS):
+                got.append((cx / z, "idle"))
+            elif "駐防" in t or "驻防" in t:
+                got.append((cx / z, "garrison"))
+            elif TIMER_RE.search(t):
+                got.append((cx / z, "timer"))
+            elif t.endswith("中") and len(t) >= 3:
+                got.append((cx / z, "busy"))
+        if len(got) > len(best):
+            best = got
+        if len(best) >= 3:
+            break
+    return [s for _, s in sorted(best)] or None
+
+
+MAP_FLEET_NAMES = {"idle": "空閒中", "timer": "倒數中", "garrison": "駐防中", "busy": "忙碌中"}
 
 
 def _find(items, *keys):
@@ -401,7 +477,8 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
                            size=(w, h))
 
     # ---- 選擇艦隊視窗
-    if _find(items, "選擇艦隊", "选择舰队"):
+    dialog = _find(items, "選擇艦隊", "选择舰队")
+    if dialog:
         anchors = sorted((y, x) for t, x, y, c in items
                          if ("遠征" in t or "远征" in t) and 0.15 < y / h < 0.75)
         # 同一列可能被讀成兩段，距離太近的合併
@@ -415,6 +492,7 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
         return SiegeScreen(
             kind="fleets", fleets=fleets,
             send_at=(send[1], send[2]) if send else None,
+            close_at=_dialog_close(img, dialog),
             toast=toast[0] if toast else None, size=(w, h))
 
     # ---- 城市彈窗
@@ -422,7 +500,7 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
     if title:
         name = _read_title(img, title, ocr_fn)
         return SiegeScreen(kind="city", city=name, buttons=_popup_buttons(items, w, h),
-                           size=(w, h))
+                           size=(w, h), map_fleets=read_map_fleets(img, items, ocr_fn))
 
     # ---- 「城市爭奪戰」總覽面板（今日城戰任務、在線獎勵）
     # 實測 IMG_8939 141–204 秒一直開著。它也有「城戰進行中」字樣，
@@ -441,7 +519,7 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
     buttons = _popup_buttons(items, w, h)
     if ATTACK_KEY in buttons:
         return SiegeScreen(kind="city", city=None, buttons=buttons, titled=False,
-                           size=(w, h))
+                           size=(w, h), map_fleets=read_map_fleets(img, items, ocr_fn))
 
     # ---- 地圖：讀左側目標清單
     # 整張讀會漏字：實測「防守堡壘E1」被讀成「防守堡壘E」，代號整個不見。
@@ -451,7 +529,8 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
         return SiegeScreen(kind="unknown", size=(w, h))
     return SiegeScreen(kind="map",
                        targets=_read_target_list(img, ocr_fn) if want_list else {},
-                       war_icon=_war_icon(items, w, h), size=(w, h))
+                       war_icon=_war_icon(items, w, h), size=(w, h),
+                       map_fleets=read_map_fleets(img, items, ocr_fn))
 
 
 # --------------------------------------------------------------- 城戰在線獎勵
@@ -627,7 +706,7 @@ class Action:
 
 
 def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
-         centre_only=False, open_panel=False):
+         centre_only=False, open_panel=False, stay_on_map=False, may_open=True):
     """看目前畫面，決定**下一個**動作。一次只回一個，做完要重新看畫面。
 
     原則：
@@ -638,6 +717,12 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
 
     open_panel=True：在線獎勵該看了，地圖上先點「城戰」圖示打開城市爭奪戰面板。
     面板上有可以領的寶箱就點它（不管是不是程式自己打開的）。
+
+    stay_on_map=True：沒事做的時候留在地圖上，不要一直開著選擇艦隊視窗
+    （使用者要看著地圖上還有多少敵人來打，才知道要不要換一座城守）。
+    艦隊視窗裡沒有能派、能修的就按 ✕ 回地圖；地圖和城市彈窗上，
+    may_open=False 時不點城市、不按前往。may_open 由主程式決定：
+    左下角「我的艦隊」有一支寫空閒中才是 True。
 
     centre_only=True 是「使用者自己把鏡頭移到目標城市上」的模式：
     地圖上一律點畫面正中央叫彈窗，不去讀、不去點左側清單（清單太長
@@ -681,11 +766,17 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
         timers = [f.timer for f in screen.fleets if f.timer]
         wait = min(max(min(timers) - 1, 1), 5) if timers else 3
         states = "／".join(f"{f.index} {f.describe()}" for f in screen.fleets)
+        if stay_on_map and screen.close_at:
+            return Action("tap", screen.close_at,
+                          why=f"沒有可出征的艦隊（{states}），按 ✕ 回地圖")
         return Action("wait", seconds=wait,
                       why=f"沒有可出征的艦隊（{states}）")
 
     if screen.kind == "city":
         go = go_button(screen)
+        if stay_on_map and not may_open:
+            # 不是程式自己叫出來的彈窗（使用者自己點城市看守軍之類）：不要搶著按前往
+            return Action("wait", seconds=1, why="城市彈窗開著，但沒有空閒的艦隊，不按前往")
         if screen.city is None:
             # 沒有標題的彈窗是點正中央叫出來的，就是使用者對準的城市。
             # 沒指定目標時直接按；有指定目標就不能確認是不是同一座，先別按。
@@ -694,6 +785,7 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
             return Action("wait", seconds=0.3, why="城市標題沒讀清楚，再看一次")
         if target and not same_target(screen.city, target):
             return Action("reset", why=f"開到的是「{screen.city}」，不是「{target}」")
+
         # 敵方城市的彈窗是「進攻」不是「前往」（使用者回報），按下去一樣進選擇艦隊
         if go:
             return Action("tap", go[1], why=f"城市是「{screen.city}」，按{go[0]}")
@@ -710,6 +802,13 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     if screen.kind == "map":
         if open_panel and screen.war_icon:
             return Action("tap", screen.war_icon, why="打開城戰面板，看在線獎勵")
+        if stay_on_map and not may_open:
+            names = "／".join(MAP_FLEET_NAMES[s] for s in screen.map_fleets or ())
+            if "idle" in (screen.map_fleets or ()):
+                return Action("wait", seconds=1,
+                              why=f"剛從艦隊視窗回來，等一下再進去看（我的艦隊：{names}）")
+            return Action("wait", seconds=1,
+                          why=f"沒有空閒的艦隊，留在地圖上（我的艦隊：{names or '讀不到'}）")
         # 鏡頭已經停在城市上（剛按過前往、或剛出征完）：直接點正中央的城市
         if screen.size[0] and (centre_only
                                or (camera_on_city and center_tries < CENTER_TRIES)):

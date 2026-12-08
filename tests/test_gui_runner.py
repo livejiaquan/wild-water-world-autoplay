@@ -147,6 +147,15 @@ r.stop(wait=True)
 out = drain(r)
 check("工坊暫停中結束 → 正常收工", out[-1] if out else None, "收工")
 
+print("── 城戰：「平常留在地圖」關掉時才加 --wait-in-dialog ──")
+r = runner.Runner()
+seen = []
+r._spawn = lambda kind, cmd, cwd: seen.append(cmd[2:])
+r.start_siege(until="20:00")
+r.start_siege(until="20:00", stay_on_map=False)
+check("預設（留在地圖）", "--wait-in-dialog" in seen[0], False)
+check("關掉", "--wait-in-dialog" in seen[1], True)
+
 print("── 同時只能跑一個 ──")
 r = runner.Runner()
 spawn(r, FAKE)

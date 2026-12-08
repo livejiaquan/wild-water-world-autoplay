@@ -255,6 +255,29 @@ for name in ("lowres_war_panel", "lowres_war_panel2"):
     want = "城戰在線獎勵可以領了，點寶箱" if name == "lowres_war_panel" else \
         "城市爭奪戰面板，按右上角 ✕ 關掉"
     check(f"{name} 的動作", a.why, want)
+# 地圖左下角「我的艦隊」那一排：有一支空閒中才去點城市（平常留在地圖上看戰況）
+for name, want in (("lowres_map_on_city", ["timer", "idle", "timer"]),
+                   ("map_target_list", ["timer", "timer", "garrison"])):
+    sc = siege.read(cv2.imread(os.path.join(FIX, name + ".jpg")), want_list=False)
+    check(f"{name} 左下角三支艦隊的狀態", sc.map_fleets, want)
+    a = siege.plan(sc, None, centre_only=True, stay_on_map=True, may_open="idle" in want)
+    check(f"{name} 有空閒才點城市", a.kind, "tap" if "idle" in want else "wait")
+# 選擇艦隊視窗右上角的白色 ✕（目視在 0.95, 0.23）；沒有能派能修的就按它回地圖
+for name in ("fleets_all_timers", "fleets_in_battle", "lowres_status_flicker"):
+    img = cv2.imread(os.path.join(FIX, name + ".jpg"))
+    sc = siege.read(img)
+    h, w = img.shape[:2]
+    check(f"{name} 找到艦隊視窗的 ✕", sc.close_at is not None
+          and abs(sc.close_at[0] / w - 0.95) < 0.02 and abs(sc.close_at[1] / h - 0.23) < 0.02, True)
+a = siege.plan(siege.read(cv2.imread(os.path.join(FIX, "fleets_all_timers.jpg"))), None,
+               stay_on_map=True)
+check("三支都在倒數 → 按 ✕ 回地圖", (a.kind, a.why.endswith("按 ✕ 回地圖")), ("tap", True))
+a = siege.plan(siege.read(cv2.imread(os.path.join(FIX, "fleets_all_timers.jpg"))), None)
+check("沒開「留在地圖」時照舊在視窗裡等", a.kind, "wait")
+sc = siege.read(cv2.imread(os.path.join(FIX, "fleets_repair_needed.jpg")))
+a = siege.plan(sc, None, stay_on_map=True)
+check("有要維修的 → 先按維修，不是關視窗", "維修" in a.why, True)
+
 # 鏡頭停在城市上：點的位置要落在「堡壘F2」標籤上（OCR 量到 0.49, 0.51）
 img = cv2.imread(os.path.join(FIX, "lowres_map_on_city.jpg"))
 sc = siege.read(img, want_list=False)
