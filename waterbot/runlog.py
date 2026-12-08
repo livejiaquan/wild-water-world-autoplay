@@ -67,7 +67,7 @@ class RunLog:
     def __init__(self, outdir, clears_path=None):
         self.dir = outdir
         # 通關紀錄是給人看的，預設放在 outdir；主程式會把它放到主目錄，
-        # 也就是使用者雙擊 start.command 的那個資料夾，不用再往下找。
+        # 也就是使用者雙擊 終端機版-刷關.command 的那個資料夾，不用再往下找。
         self.clears_path = clears_path or os.path.join(outdir, CLEARS_NAME)
         self._migrate_clears()
         self.shots = os.path.join(outdir, "shots")

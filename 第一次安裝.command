@@ -93,7 +93,7 @@ fi
 
 # ---------------------------------------------------------------
 head2 "4/4 檢查權限"
-chmod +x start.command check.command 2>/dev/null
+chmod +x ./*.command 2>/dev/null
 ./waterbot/.venv/bin/python waterbot/preflight.py
 RC=$?
 
@@ -102,12 +102,12 @@ say "${BOLD}──────────────────────�
 if [ $RC -eq 0 ]; then
     ok "安裝完成，可以用了"
     say ""
-    say "接下來：把遊戲打開，然後雙擊 ${BOLD}start.command${OFF} 開始刷關。"
+    say "接下來：把遊戲打開，然後雙擊 ${BOLD}開啟介面.command${OFF}。"
 else
     warn "程式本身裝好了，但還缺權限（看上面的說明）"
     say ""
     say "給完權限後，請${BOLD}把這個終端機視窗整個關掉${OFF}，"
-    say "再雙擊 ${BOLD}check.command${OFF} 確認一次。"
+    say "再雙擊 ${BOLD}檢查環境.command${OFF} 確認一次。"
 fi
 say ""
 say "按 Enter 關閉視窗。"

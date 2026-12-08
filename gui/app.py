@@ -583,7 +583,7 @@ class App:
         if kind == "update" and code == 0:
             self.write("更新好了，請關掉這個視窗再重新打開，才會用到新版。", "warn")
         if kind == "workshop" and self.ws_running == "look" and os.path.exists(WS_LOOK_PNG):
-            subprocess.run(["open", WS_LOOK_PNG], check=False)   # 跟 workshop.command 一樣
+            subprocess.run(["open", WS_LOOK_PNG], check=False)   # 跟 終端機版-工坊.command 一樣
         if kind in ("stage", "workshop"):        # 紀錄分頁先給剛跑完的那一種
             self.rec_seg.select(0 if kind == "stage" else 1)
         self.set_status("待命", FAINT)

@@ -39,19 +39,19 @@ above and it carries on by itself.
 
 ## Graphical interface (preview)
 
-Open the `gui` folder and double-click **開啟介面.command**. Tabs for stage
+Double-click **開啟介面.command** in the main folder. Tabs for stage
 grinding, city war and the workshop share one Start / Pause / Stop bar; the
 last tab shows the records: per-stage time and attempts, and for the workshop
 the energy spent, orders delivered and coins earned per run. The
-workshop tab offers the same four run modes as `workshop.command` and pins
+workshop tab offers the same four run modes as `終端機版-工坊.command` and pins
 the order it is currently working on above the log. *Update* and *Check*
-buttons do what `update.command` and `check.command` do. The interface only
+buttons do what `更新程式.command` and `檢查環境.command` do. The interface only
 runs the same `bot.py` / `siege_bot.py` / `workshop_bot.py` in the background (pause is the
 PAUSE file, stop is the STOP file), so behaviour and logs are identical.
 
 ## City war mode (19:00–20:00 Taiwan time)
 
-During the alliance city war, `citywar.command` keeps sending fleets to the
+During the alliance city war, `終端機版-城戰.command` keeps sending fleets to the
 city at the centre of the screen, repairing damaged ones first. Before
 starting, the player puts the camera on the target city (tap it in the
 left-hand list, then 前往). The bot then taps the centre of the screen to
@@ -99,8 +99,8 @@ No tools need to be installed first — not git, not Xcode, not Python:
 cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-autoplay/archive/refs/heads/main.tar.gz | tar xz && open wild-water-world-autoplay-main
 ```
 
-Then double-click `install.command` in the folder that opens, and
-`update.command` later to upgrade in place.
+Then double-click `第一次安裝.command` in the folder that opens, and
+`更新程式.command` later to upgrade in place.
 
 `git` is deliberately not used: on macOS it is a shim for the Xcode Command
 Line Tools, so invoking it on a clean machine prompts for a 1-2GB download.
@@ -124,20 +124,20 @@ that runs the script:
 | **Screen Recording** | Reads the game window's pixels. Without it the bot is blind. |
 | **Accessibility** | Posts the click events. Without it the bot cannot act. |
 
-`install.command` opens the relevant System Settings panes automatically.
+`第一次安裝.command` opens the relevant System Settings panes automatically.
 **Quit and reopen the terminal afterwards** — macOS only applies these
 permissions to newly launched processes.
 
 Verify at any time:
 
 ```bash
-./check.command
+./檢查環境.command
 ```
 
 ## Usage
 
 ```bash
-./start.command                 # run
+./終端機版-刷關.command                 # run
 ```
 
 In the terminal, space pauses and resumes and `q` stops. Paused time counts
@@ -284,7 +284,7 @@ than guess:
 ## Progress record
 
 Some stages take a long time, so each clear is recorded in `通關紀錄.txt` in
-the **project root** — the folder holding `start.command`, where a
+the **project root** — the folder holding `終端機版-刷關.command`, where a
 non-technical user will actually look. The **newest clear is on top**, so the
 latest progress is visible without scrolling:
 

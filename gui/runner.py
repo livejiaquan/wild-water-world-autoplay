@@ -1,4 +1,4 @@
-"""在背景跑原本的程式（bot.py、siege_bot.py、workshop_bot.py、update.command），把輸出一行一行交給介面。
+"""在背景跑原本的程式（bot.py、siege_bot.py、workshop_bot.py、更新程式.command），把輸出一行一行交給介面。
 
 介面不重寫任何遊戲邏輯，只負責「開、停、看」：
   開始  → 用同一個 Python 啟動 waterbot 裡的程式
@@ -24,7 +24,7 @@ STOP_FILE = os.path.join(WATERBOT, "STOP")
 PAUSE_FILE = os.path.join(WATERBOT, "PAUSE")
 
 TASKS = ("stage", "siege", "workshop")      # 可以暫停、認得 STOP 檔的工作
-# 工坊的四種跑法 → workshop_bot.py 的參數（跟 workshop.command 的 1–4 一樣）
+# 工坊的四種跑法 → workshop_bot.py 的參數（跟 終端機版-工坊.command 的 1–4 一樣）
 WORKSHOP_FLAGS = {"look": ["--look"], "dry": ["--dry-run"], "run": [],
                   "nogen": ["--no-generate"]}
 
@@ -114,7 +114,7 @@ class Runner:
         self._spawn("check", [self.python, "-u", "bot.py", "--check"], WATERBOT)
 
     def start_update(self):
-        self._spawn("update", ["/bin/bash", os.path.join(ROOT, "update.command")], ROOT)
+        self._spawn("update", ["/bin/bash", os.path.join(ROOT, "更新程式.command")], ROOT)
 
     # ---- 暫停／繼續 -----------------------------------------------
     def toggle_pause(self):

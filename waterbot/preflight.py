@@ -106,7 +106,7 @@ def main(game_hint=None, open_settings=True):
     ok, msg = check_packages()
     print(f"\n{OK if ok else NO} Python 套件      {msg}")
     if not ok:
-        print("   → 請先執行 install.command")
+        print("   → 請先執行 第一次安裝.command")
         problems.append("packages")
         print("\n套件沒裝好，後面的檢查先跳過。")
         return 1

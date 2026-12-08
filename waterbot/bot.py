@@ -38,7 +38,7 @@ STOP_FILE = os.path.join(HERE, "STOP")
 # 不會停在點擊到一半。
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
 OUT = os.path.join(HERE, "out")
-# 通關紀錄放在主目錄（使用者雙擊 start.command 的那個資料夾），
+# 通關紀錄放在主目錄（使用者雙擊 終端機版-刷關.command 的那個資料夾），
 # 不放在 waterbot/out 裡 —— 不懂程式的人不會想往資料夾深處找。
 CLEARS = os.path.join(os.path.dirname(HERE), "通關紀錄.txt")
 

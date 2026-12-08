@@ -2,7 +2,7 @@
 # 雙擊檢查環境與權限。
 cd "$(dirname "$0")" || exit 1
 if [ ! -x waterbot/.venv/bin/python ]; then
-    echo "還沒安裝。請先雙擊 install.command。"
+    echo "還沒安裝。請先雙擊 第一次安裝.command。"
     echo; echo "按 Enter 關閉視窗。"; read -r; exit 1
 fi
 clear
