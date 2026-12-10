@@ -94,11 +94,13 @@ class Runner:
         self._spawn("stage", cmd, WATERBOT)
 
     def start_siege(self, target=None, until="20:00", dry_run=False, online_reward=True,
-                    stay_on_map=True):
+                    stay_on_map=True, reward_only=False):
         cmd = [self.python, "-u", "siege_bot.py", "--until", until]
-        if not stay_on_map:
+        if reward_only:
+            cmd.append("--reward-only")      # 只領獎勵：派兵相關的開關都用不到
+        if not stay_on_map and not reward_only:
             cmd.append("--wait-in-dialog")
-        if not online_reward:
+        if not online_reward and not reward_only:
             cmd.append("--no-online-reward")
         if target:
             cmd += ["--target", target]

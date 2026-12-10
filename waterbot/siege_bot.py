@@ -87,12 +87,17 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只說它想做什麼，不點")
     ap.add_argument("--no-online-reward", action="store_true",
                     help="不要自動領城戰在線獎勵")
+    ap.add_argument("--reward-only", action="store_true",
+                    help="只領城戰在線獎勵，不派兵（不點城市、不按進攻、不維修）")
     ap.add_argument("--wait-in-dialog", action="store_true",
                     help="舊的做法：沒有可派的艦隊時留在選擇艦隊視窗裡等，不回地圖")
     args = ap.parse_args()
 
     if args.target and not siege.split_target(args.target):
         print(f"看不懂目標「{args.target}」。請照左側清單上的寫法，例如：防守堡壘F2")
+        return 1
+    if args.reward_only and args.no_online_reward:
+        print("--reward-only 和 --no-online-reward 不能一起用：只領獎勵又不領獎勵，就沒事做了")
         return 1
     until = parse_until(args.until)
     if datetime.now() >= until:
@@ -115,15 +120,20 @@ def main():
 
     kb = Keys()
     keep_awake()
-    log.say(f"城戰派兵：派到畫面正中央的城市"
-            f"{'（要是「' + args.target + '」）' if args.target else ''}，"
-            f"{args.until} 自動收工")
-    log.say("只派耐久滿的艦隊；受損的按維修等它修好（不加速、不花鑽石）")
+    if args.reward_only:
+        log.say(f"只領城戰在線獎勵，不派兵：倒數到了就打開面板點寶箱，"
+                f"今天的領完或到 {args.until} 就收工")
+        log.say("不點城市、不按前往／進攻、不維修；艦隊視窗開著會幫你按 ✕ 關掉")
+    else:
+        log.say(f"城戰派兵：派到畫面正中央的城市"
+                f"{'（要是「' + args.target + '」）' if args.target else ''}，"
+                f"{args.until} 自動收工")
+        log.say("只派耐久滿的艦隊；受損的按維修等它修好（不加速、不花鑽石）")
     if kb.ok:
         log.say("按 空白鍵 暫停／繼續，按 q 結束")
-    if not args.wait_in_dialog:
+    if not args.wait_in_dialog and not args.reward_only:
         log.say("平常留在地圖上；左下角「我的艦隊」有一支空閒中才點城市 → 前往")
-    if not args.no_online_reward:
+    if not args.no_online_reward and not args.reward_only:
         log.say("會順便領城戰在線獎勵（倒數到了才打開面板，不影響派兵）")
     if args.dry_run:
         log.say("** 乾跑模式：只說它想做什麼，不會真的點 **")
@@ -157,7 +167,7 @@ def main():
     open_fails = 0           # 連續幾次點了城戰圖示卻沒打開面板
     attack_shot = False      # 這次執行有沒有存過「按進攻」的圖
     blocked_note = None      # 上次說過的「被蓋住」（不重複洗版）
-    stay = not args.wait_in_dialog
+    stay = not args.wait_in_dialog or args.reward_only
     opening_until = 0.0      # 程式自己點了正中央，這個時間之前出現的城市彈窗可以按前往
     hold_until = 0.0         # 剛從艦隊視窗回地圖，這個時間之前先不要再進去
     next_peek = 0.0          # 讀不到「我的艦隊」那一排時，下次進去看的時間
@@ -179,6 +189,13 @@ def main():
             break
         if datetime.now() >= until:
             reason = f"到 {args.until} 了，城戰結束"
+            break
+        if args.reward_only and next_reward == float("inf"):
+            # 只領獎勵模式沒有別的事好做：領完了或面板打不開，就收工
+            done = open_fails < REWARD_OPEN_FAILS
+            reason = (f"今天的在線獎勵領完了（這次領到 {rewards} 檔）" if done
+                      else "城戰面板打不開，領不了在線獎勵")
+            notify("城戰在線獎勵", reason, kind="done" if done else "stuck")
             break
         want = os.path.exists(PAUSE_FILE)
         if want != file_paused:
@@ -241,8 +258,10 @@ def main():
                 if open_fails >= REWARD_OPEN_FAILS:
                     next_reward = float("inf")
                     log.say(f"點城戰圖示 {open_fails} 次都沒打開面板，這次先不領在線獎勵"
-                            f"（派兵照常）。畫面如果停在別的頁面，請手動關掉")
-                    notify("城戰派兵", "在線獎勵的面板打不開，已經先停用，派兵照常")
+                            f"{'' if args.reward_only else '（派兵照常）'}。"
+                            f"畫面如果停在別的頁面，請手動關掉")
+                    if not args.reward_only:   # 只領獎勵模式下一圈就收工，收工時再通知
+                        notify("城戰派兵", "在線獎勵的面板打不開，已經先停用，派兵照常")
                 else:
                     log.say("點了城戰圖示沒看到面板，晚點再試")
         if screen.kind == "panel" and screen.online and screen.online.found:
@@ -289,7 +308,9 @@ def main():
         if screen.kind == "map" and mf != map_sig:
             map_sig = mf
             log.line("地圖上的我的艦隊：" + ("讀不到" if not mf else "／".join(mf)))
-        if now < opening_until:
+        if args.reward_only:
+            may_open = False
+        elif now < opening_until:
             may_open = True
         elif now < hold_until:
             may_open = False
@@ -301,7 +322,8 @@ def main():
                          camera_on_city=camera_on_city,
                          center_tries=center_tries, centre_only=True,
                          open_panel=time.time() >= next_reward,
-                         stay_on_map=stay, may_open=may_open)
+                         stay_on_map=stay, may_open=may_open,
+                         reward_only=args.reward_only)
 
         # 寶箱點了好幾次都沒反應（可能認錯了寶箱）：不要卡在這裡，先回去派兵
         if act.why.startswith("城戰在線獎勵可以領了") and chest_taps >= REWARD_TAP_MAX:

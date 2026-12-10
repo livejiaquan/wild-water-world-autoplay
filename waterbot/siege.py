@@ -706,7 +706,8 @@ class Action:
 
 
 def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
-         centre_only=False, open_panel=False, stay_on_map=False, may_open=True):
+         centre_only=False, open_panel=False, stay_on_map=False, may_open=True,
+         reward_only=False):
     """看目前畫面，決定**下一個**動作。一次只回一個，做完要重新看畫面。
 
     原則：
@@ -724,6 +725,9 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     may_open=False 時不點城市、不按前往。may_open 由主程式決定：
     左下角「我的艦隊」有一支寫空閒中才是 True。
 
+    reward_only=True：只領在線獎勵，不派兵。不點城市、不按前往／進攻、
+    不勾艦隊、不維修；艦隊視窗開著就按 ✕ 關掉。
+
     centre_only=True 是「使用者自己把鏡頭移到目標城市上」的模式：
     地圖上一律點畫面正中央叫彈窗，不去讀、不去點左側清單（清單太長
     會顯示不完）。target 可以是 None，代表正中央是哪座城就派去哪座。
@@ -740,6 +744,13 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
             return Action("wait", seconds=15, why=f"畫面出現「{text.strip()}」，先停手 15 秒")
         if any(w in text for w in COST_WORDS):
             return Action("stop", why=f"畫面出現「{text.strip()}」，可能要花錢，停下來")
+
+    if reward_only and screen.kind == "fleets":
+        if screen.close_at:
+            return Action("tap", screen.close_at, why="只領獎勵模式不派兵，按 ✕ 關掉艦隊視窗")
+        return Action("wait", seconds=2, why="只領獎勵模式不派兵，艦隊視窗開著")
+    if reward_only and screen.kind == "city":
+        return Action("wait", seconds=2, why="城市彈窗開著，只領獎勵模式不按前往／進攻")
 
     if screen.kind == "fleets":
         for f in screen.fleets:
@@ -802,6 +813,10 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     if screen.kind == "map":
         if open_panel and screen.war_icon:
             return Action("tap", screen.war_icon, why="打開城戰面板，看在線獎勵")
+        if reward_only:
+            if open_panel:
+                return Action("wait", seconds=2, why="想領在線獎勵，但地圖上找不到城戰圖示")
+            return Action("wait", seconds=2, why="只領獎勵：等下一個在線獎勵的倒數")
         if stay_on_map and not may_open:
             names = "／".join(MAP_FLEET_NAMES[s] for s in screen.map_fleets or ())
             if "idle" in (screen.map_fleets or ()):

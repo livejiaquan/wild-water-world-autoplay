@@ -155,6 +155,11 @@ r.start_siege(until="20:00")
 r.start_siege(until="20:00", stay_on_map=False)
 check("預設（留在地圖）", "--wait-in-dialog" in seen[0], False)
 check("關掉", "--wait-in-dialog" in seen[1], True)
+r.start_siege(until="20:00", reward_only=True, online_reward=False, stay_on_map=False)
+check("只領獎勵：加 --reward-only", "--reward-only" in seen[2], True)
+check("只領獎勵：不會同時加 --no-online-reward／--wait-in-dialog",
+      {"--no-online-reward", "--wait-in-dialog"} & set(seen[2]), set())
+check("預設沒有 --reward-only", "--reward-only" in seen[0], False)
 
 print("── 同時只能跑一個 ──")
 r = runner.Runner()

@@ -188,7 +188,7 @@ def run(game, seconds, extra=()):
         siege_bot.ocr = lambda img, *a, **k: []
         siege_bot.covered_by = lambda *a, **k: []
         siege_bot.keep_awake = lambda: None
-        siege_bot.notify = lambda *a: said.append(("通知",) + a)
+        siege_bot.notify = lambda *a, **k: said.append(("通知",) + a)
         siege_bot.click_bg = lambda win, x, y, s=1.0, **k: game.tap((x, y)) or (x, y)
         siege_bot.click_front = siege_bot.click_bg
         siege.read = lambda img, items=None, ocr_fn=None, **k: game.screen()
@@ -264,6 +264,40 @@ game = FakeGame()
 finished, _ = run(game, seconds=1.5, extra=("--no-online-reward",))
 check("沒點過城戰圖示", taps(game, ICON_AT), 0)
 check("照常派兵", game.sent >= 1, True)
+
+print("\n── 只領獎勵（--reward-only）：領完就收工，完全不派兵 ──")
+game = FakeGame(stages=3, gap=0.2)
+t0 = time.time()
+finished, said = run(game, seconds=8.0, extra=("--reward-only",))
+print(f"點了 {len(game.log)} 下，領了 {game.claimed} 檔，派了 {game.sent} 次，"
+      f"{time.time() - t0:.1f} 秒")
+check("三檔都領到", game.claimed, 3)
+check("沒派兵", game.sent, 0)
+check("沒點過正中央的城市", taps(game, CENTER_AT), 0)
+check("沒按過前往", taps(game, GO_AT), 0)
+check("領完自己收工（沒等到 STOP 檔）", time.time() - t0 < 7.5, True)
+check("收工有通知", any("領完" in str(x) for x in said), True)
+
+print("\n── 只領獎勵：面板打不開就收工 ──")
+game = FakeGame(icon_works=False)
+t0 = time.time()
+finished, said = run(game, seconds=6.0, extra=("--reward-only",))
+check("點城戰圖示的次數有上限", taps(game, ICON_AT), siege_bot.REWARD_OPEN_FAILS)
+check("自己收工", time.time() - t0 < 5.5, True)
+check("沒派兵", (game.sent, taps(game, CENTER_AT)), (0, 0))
+
+print("\n── 只領獎勵：艦隊視窗按 ✕、城市彈窗不按 ──")
+f = Fleet(index=1, anchor_y=300, status="idle", bar=0.99, selected=False, tap_at=(100, 300))
+s = SiegeScreen("fleets", fleets=[f], send_at=SEND_AT, close_at=CLOSE_AT, size=(W, H))
+check("艦隊視窗：按 ✕", siege.plan(s, None, reward_only=True).at, CLOSE_AT)
+f.repair_at = (600, 300)
+check("受損也不按維修", siege.plan(s, None, reward_only=True).at, CLOSE_AT)
+s = SiegeScreen("city", city="堡壘F2", buttons={"前往": GO_AT}, size=(W, H))
+check("城市彈窗：不按前往", siege.plan(s, None, reward_only=True, may_open=True).kind, "wait")
+s = SiegeScreen("map", war_icon=ICON_AT, size=(W, H))
+check("地圖：倒數沒到就等", siege.plan(s, None, centre_only=True, reward_only=True).kind, "wait")
+check("地圖：時間到點城戰圖示",
+      siege.plan(s, None, centre_only=True, open_panel=True, reward_only=True).at, ICON_AT)
 
 print()
 if fails:

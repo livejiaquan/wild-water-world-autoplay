@@ -278,6 +278,10 @@ class App:
             dict(load_settings(), stay_on_map=bool(self.stay_on_map.get()))))
         Toggle(f, "平常留在地圖看戰況，有艦隊空閒才進去派",
                self.stay_on_map).pack(anchor="w", pady=(6, 0))
+        # 只領獎勵：每次開介面都是關的，免得忘了關、城戰當天沒派兵
+        self.reward_only = tk.BooleanVar(value=False)
+        Toggle(f, "只領在線獎勵，不派兵（不點城市、不按進攻、不維修）",
+               self.reward_only).pack(anchor="w", pady=(6, 0))
         self.siege_dry = tk.BooleanVar()
         Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(6, 0))
 
@@ -658,7 +662,8 @@ class App:
                 self.run.start_siege(target=self.target.get().strip() or None,
                                      until=until, dry_run=self.siege_dry.get(),
                                      online_reward=self.online_reward.get(),
-                                     stay_on_map=self.stay_on_map.get())
+                                     stay_on_map=self.stay_on_map.get(),
+                                     reward_only=self.reward_only.get())
         except Exception as e:            # noqa: BLE001
             messagebox.showerror("沒辦法開始", str(e))
             return
