@@ -2,7 +2,8 @@
 
 平常安靜躲在卡片上框後面；隔一陣子會冒出來站在框線上蹦一蹦、走一走、
 講一句（鯊鯊只會說「鯊鯊鯊」，蕉蕉只會說「蕉」），再縮回去。
-點牠們會有小反應，雙擊空白處也能隨時把牠們叫出來玩；任務收工或遇到狀況時
+劇本有：探頭、散步、對唱、排隊、抱抱冒愛心、打瞌睡、追逐、轉圈、跳舞。
+滑鼠停在牠身上會瞇眼笑；點牠們會有小反應（跳＋愛心、轉圈、笑到發抖），雙擊空白處也能隨時把牠們叫出來玩；任務收工或遇到狀況時
 也會低調探頭陪你（有冷卻時間，不會搶走對執行紀錄的注意力）。
 """
 import math
@@ -18,6 +19,7 @@ TONGUE = "#ff8296"
 BLUSH = "#ff9db0"
 BELLY = "#f6f8fb"
 YEL, YEL2, STEM, SHOE = "#ffd95a", "#e9b82c", "#7a5534", "#ff7b7b"
+HEART, HEART_EDGE = "#ff6f91", "#e2557a"
 
 FRAME_MS = 33                 # 約 30 fps
 FIRST_GAP = (8, 18)           # 開介面後多久第一次出場（秒）
@@ -103,6 +105,17 @@ def _clip(subject, clipper):
     return out
 
 
+def _heart(cx, cy, size):
+    """愛心折線（size ≈ 寬度的一半）。"""
+    out = []
+    for i in range(28):
+        t = 2 * math.pi * i / 28
+        x = 16 * math.sin(t) ** 3
+        y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+        out += (cx + x * size / 16, cy - y * size / 16)
+    return out
+
+
 def _rot(pts, pivot, deg):
     if not deg:
         return pts
@@ -120,7 +133,7 @@ def _shark_shapes(a, b, body, edge):
                   ("C", (cx + a * 1.08, cy + b * .3), (cx + a * .9, cy + b * .9), (cx + a * .5, cy + b * .95)),
                   ("C", (cx, cy + b * 1.05), (cx - a * .6, cy + b * .8), (x0, cy)))[:-1]
     fx, ft = cx - a * .12, cy - b * .84
-    ex, ey, r = cx + a * .55, cy - b * .08, max(6.2, b * .2)
+    ex, ey, r = cx + a * .55, cy - b * .08, max(7.0, b * .23)
     mx, my = cx + a * .76, cy + b * .42
     px, py = cx + a * .12, cy + b * .6
     gx = cx + a * .3
@@ -142,13 +155,16 @@ def _shark_shapes(a, b, body, edge):
         ("line", _path((gx + 5, cy - b * .3), ("Q", (gx + 2, cy - b * .08), (gx + 5, cy + b * .14))),
          None, None, dict(fill=gill, width=1.6)),
         ("poly", _ellipse(px - 3, py + 8, 6, 10.5, 38), "fin", None, fin),
-        ("poly", _ellipse(ex, ey, r, r, n=20), "eye", None, dict(fill=INK, outline="", width=0)),
-        ("poly", _ellipse(ex + r * .32, ey - r * .36, r * .4, r * .4, n=12), "eye", None,
+        ("poly", _ellipse(ex, ey, r, r, n=20), "eye", "eyes", dict(fill=INK, outline="", width=0)),
+        ("poly", _ellipse(ex + r * .32, ey - r * .36, r * .42, r * .42, n=12), "eye", "eyes",
          dict(fill="#ffffff", outline="", width=0)),
-        ("poly", _ellipse(ex - r * .35, ey + r * .38, r * .17, r * .17, n=10), "eye", None,
+        ("poly", _ellipse(ex - r * .35, ey + r * .38, r * .18, r * .18, n=10), "eye", "eyes",
          dict(fill="#ffffff", outline="", width=0)),
-        ("poly", _ellipse(ex - r - 3, ey + r + 2, 6.5, 3.6, n=16), None, None,
-         dict(fill=mix(body, BLUSH, .75), outline="", width=0)),
+        # 笑眼「^」：造型座標裡 +x 是頭頂方向，所以弧頂往 +x
+        ("line", _path((ex - r * .45, ey - r * .95), ("Q", (ex + r * 1.15, ey), (ex - r * .45, ey + r * .95))),
+         None, "happy", dict(fill=INK, width=2.6)),
+        ("poly", _ellipse(ex - r - 3, ey + r + 2, 7, 4, n=16), None, None,
+         dict(fill=mix(body, BLUSH, .85), outline="", width=0)),
         ("line", _path((mx - 6, my), ("Q", (mx - 3, my + 4), (mx, my)), ("Q", (mx + 3, my + 4), (mx + 6, my))),
          None, "closed", dict(fill=INK, width=2)),
         ("poly", _path((mx - 5, my - 1), ("Q", (mx, my + 11), (mx + 5, my - 1))), None, "open",
@@ -180,12 +196,16 @@ def _banana_shapes():
          dict(fill=mix(YEL, YEL2, .6), width=3)),
         ("poly", _path((60, 32), ("L", (63, 17)), ("Q", (68, 12), (74, 16)), ("L", (80, 42))), None, None,
          dict(fill=STEM, outline="", width=0)),
-        ("poly", _ellipse(38, 100, 5.4, 5.4, n=16), "eye", None, dict(fill=INK, outline="", width=0)),
-        ("poly", _ellipse(59, 98, 5.4, 5.4, n=16), "eye", None, dict(fill=INK, outline="", width=0)),
-        ("poly", _ellipse(39.8, 98, 2.1, 2.1, n=10), "eye", None, dict(fill="#ffffff", outline="", width=0)),
-        ("poly", _ellipse(60.8, 96, 2.1, 2.1, n=10), "eye", None, dict(fill="#ffffff", outline="", width=0)),
-        ("poly", _ellipse(30, 110, 6, 3.6, n=14), None, None, dict(fill=blush, outline="", width=0)),
-        ("poly", _ellipse(68, 107, 6, 3.6, n=14), None, None, dict(fill=blush, outline="", width=0)),
+        ("poly", _ellipse(38, 100, 6.4, 6.6, n=16), "eye", "eyes", dict(fill=INK, outline="", width=0)),
+        ("poly", _ellipse(59, 98, 6.4, 6.6, n=16), "eye", "eyes", dict(fill=INK, outline="", width=0)),
+        ("poly", _ellipse(40.2, 97.6, 2.5, 2.5, n=10), "eye", "eyes", dict(fill="#ffffff", outline="", width=0)),
+        ("poly", _ellipse(61.2, 95.6, 2.5, 2.5, n=10), "eye", "eyes", dict(fill="#ffffff", outline="", width=0)),
+        ("poly", _ellipse(36.4, 102.6, 1.1, 1.1, n=8), "eye", "eyes", dict(fill="#ffffff", outline="", width=0)),
+        ("poly", _ellipse(57.4, 100.6, 1.1, 1.1, n=8), "eye", "eyes", dict(fill="#ffffff", outline="", width=0)),
+        ("line", _path((32.5, 102), ("Q", (38, 93), (43.5, 102))), None, "happy", dict(fill=INK, width=2.6)),
+        ("line", _path((53.5, 100), ("Q", (59, 91), (64.5, 100))), None, "happy", dict(fill=INK, width=2.6)),
+        ("poly", _ellipse(29, 111, 6.8, 4, n=14), None, None, dict(fill=blush, outline="", width=0)),
+        ("poly", _ellipse(69, 108, 6.8, 4, n=14), None, None, dict(fill=blush, outline="", width=0)),
         ("line", _path((43, 111), ("Q", (46, 115), (49, 111)), ("Q", (52, 115), (55, 111))), None, "closed",
          dict(fill=INK, width=2.4)),
         ("poly", _path((43, 110), ("Q", (49, 124), (56, 110))), None, "open",
@@ -219,6 +239,9 @@ class Actor:
         self.st = dict(x=0.0, rise=1.0, dy=0.0, sx=1.0, sy=1.0, theta=0.0, eye=1.0,
                        tail=0.0, fin=0.0, legL=0.0, legR=0.0, armL=0.0, armR=0.0)
         self.flip, self.mouth, self.text, self.side = 1, False, None, None
+        self.happy = False        # 笑眼 ^ ^
+        self.sleepy = False       # 打瞌睡：眼睛半閉，不自動眨眼
+        self.hovered = False      # 滑鼠停在牠身上：也會笑
         self.phase = random.random() * 10
         self.next_blink = 0.0
         self.poked_until = 0.0
@@ -297,7 +320,7 @@ class Actor:
             angles["tail"] = st["tail"] + 4 * math.sin((now + self.phase) * 2 * math.pi / 2.6)
         upright = self.kind == "shark"
         for it, (kind_, pts, part, show, _style) in zip(self.items, self.shapes):
-            if show and (show == "open") != self.mouth:
+            if show and not self._shown(show):
                 self.cv.itemconfigure(it, state="hidden")
                 continue
             if part == "eye":
@@ -316,6 +339,19 @@ class Actor:
             self.cv.coords(it, *flat)
             self.cv.itemconfigure(it, state="normal")
         self._draw_bubble(base_x, base_y - self.h)
+
+    def _shown(self, show):
+        if show in ("open", "closed"):
+            return (show == "open") == self.mouth
+        smile = self.happy or self.hovered
+        return smile if show == "happy" else not smile
+
+    def head(self):
+        """頭頂附近的位置（冒愛心、音符用）；沒出來就回 None。"""
+        if not self.last_rect:
+            return None
+        x0, y0, x1, _ = self.last_rect
+        return (x0 + x1) / 2, y0 + 4
 
     def _draw_bubble(self, cx, top):
         box, tip, txt = self.bubble
@@ -378,12 +414,13 @@ class MascotLane(tk.Canvas):
         self.ban = Actor(self, "banana", 36 * scale, "蕉")
         self.actors = [self.fat, self.slim, self.ban]
         self.tweens, self.jobs = [], []
+        self.particles = []       # 飄起來的愛心、音符、Zzz
         self.running = False
         self._last_react = {"done": 0.0, "warn": 0.0}
         self._timer = None
 
         self.bind("<Motion>", self._on_motion)
-        self.bind("<Leave>", lambda e: self.configure(cursor="arrow"))
+        self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
         self.bind("<Double-Button-1>", self._on_double_click)
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -420,10 +457,13 @@ class MascotLane(tk.Canvas):
                 self._timer = None
             self.tweens.clear()
             self.jobs.clear()
+            self._clear_particles()
             self.running = False
             for a in self.actors:
                 a.st["rise"] = 1.0
                 a.text = None
+                a.happy = a.hovered = False
+                a.mouth = False
                 a.draw(time.monotonic(), self.winfo_height())
         else:
             if not self.running and self._timer is None:
@@ -439,6 +479,14 @@ class MascotLane(tk.Canvas):
     def _on_motion(self, e):
         hit = self._actor_at(e.x, e.y) if self.enabled else None
         self.configure(cursor="hand2" if hit else "arrow")
+        # 滑鼠停在牠身上會瞇眼笑（像被摸頭）
+        for a in self.actors:
+            a.hovered = a is hit
+
+    def _on_leave(self, _e):
+        self.configure(cursor="arrow")
+        for a in self.actors:
+            a.hovered = False
 
     def _on_click(self, e):
         if not self.enabled:
@@ -505,6 +553,53 @@ class MascotLane(tk.Canvas):
         self.spawn(self._celebrate() if kind == "done" else self._curious())
         self._frame()
 
+    # ---- 粒子：愛心、音符、Zzz ----------------------------------------
+    def emit(self, a, kind="heart", n=1, spread=0.45):
+        """從角色頭頂附近冒出小東西，往上飄、左右晃，縮小後消失。"""
+        at = a.head()
+        if not at:
+            return
+        for _ in range(n):
+            x = at[0] + random.uniform(-spread, spread) * a.w
+            y = at[1] + random.uniform(-2, 6)
+            if kind == "heart":
+                size = random.uniform(3.6, 5.2)
+                it = self.create_polygon(*_heart(x, y, size), fill=HEART, outline=HEART_EDGE,
+                                         width=1, smooth=True)
+            else:
+                text = {"note": random.choice("♪♫"), "zzz": "z", "spark": "✦"}[kind]
+                color = {"note": C.get("ACCENT", "#2dd4bf"), "zzz": C.get("MUTED", "#94a3b8"),
+                         "spark": "#ffc94d"}[kind]
+                size = {"zzz": 9, "note": 11, "spark": 9}[kind]
+                it = self.create_text(x, y, text=text, fill=color, font=font(size, "bold"))
+            self.particles.append(dict(it=it, kind=kind, x=x, y=y, x0=x, born=time.monotonic(),
+                                       life=random.uniform(1.1, 1.6), size=size,
+                                       vy=random.uniform(16, 24), wob=random.uniform(0, 6.3)))
+
+    def _step_particles(self, now):
+        for p in self.particles[:]:
+            age = now - p["born"]
+            if age >= p["life"] or p["y"] < -10:
+                self.delete(p["it"])
+                self.particles.remove(p)
+                continue
+            y = p["y"] - p["vy"] * age
+            drift = 7 if p["kind"] == "zzz" else 4
+            x = p["x0"] + drift * math.sin(age * 4 + p["wob"]) + (age * 6 if p["kind"] == "zzz" else 0)
+            # 快消失時縮小（Tk 沒有透明度，用縮小代替淡出）
+            k = 1.0 if age < p["life"] * .65 else max(.15, 1 - (age - p["life"] * .65) / (p["life"] * .35))
+            if p["kind"] == "heart":
+                self.coords(p["it"], *_heart(x, y, p["size"] * k))
+            else:
+                self.coords(p["it"], x, y)
+                self.itemconfigure(p["it"], font=font(max(5, int(p["size"] * (0.75 + .25 * k))), "bold"))
+            self.tag_raise(p["it"])
+
+    def _clear_particles(self):
+        for p in self.particles:
+            self.delete(p["it"])
+        self.particles.clear()
+
     def _frame(self):
         if not self.enabled:
             return
@@ -523,13 +618,14 @@ class MascotLane(tk.Canvas):
                     job["done"] = True
                     self.jobs.remove(job)
         for a in self.actors:
-            if a.out and now >= a.next_blink:
+            if a.out and now >= a.next_blink and not a.sleepy:
                 a.next_blink = now + random.uniform(1.8, 4.5)
                 self.spawn(self._blink(a, twice=random.random() < .25))
         ground = self.winfo_height()
         for a in self.actors:
             a.draw(now, ground)
-        if self.jobs or self.tweens:
+        self._step_particles(now)
+        if self.jobs or self.tweens or self.particles:
             self.after(FRAME_MS, self._frame)
         else:
             self.running = False
@@ -573,11 +669,24 @@ class MascotLane(tk.Canvas):
         yield 150
 
     def _poke(self, a):
-        yield from self.together(self.hop(a, 9), self.wave(a))
+        pick = random.random()
+        if pick < .4:
+            a.happy = True
+            self.emit(a, "heart", 2)
+            yield from self.together(self.hop(a, 9), self.wave(a))
+        elif pick < .7:
+            self.emit(a, "spark", 2)
+            yield from self.spin(a)
+            a.happy = True
+        else:
+            yield from self.giggle(a)
+            self.emit(a, "heart")
+            a.happy = True
         if not a.text:
             yield from self.say(a)
+        a.happy = False
 
-    def move_to(self, a, x):
+    def move_to(self, a, x, fast=False):
         x = max(0.0, min(a.max_x, x))
         d = x - a.st["x"]
         if abs(d) < 1:
@@ -585,22 +694,65 @@ class MascotLane(tk.Canvas):
         a.face(d)
         if a.kind == "shark":
             while abs(x - a.st["x"]) > 1:
-                nx = a.st["x"] + math.copysign(min(12, abs(x - a.st["x"])), d)
+                nx = a.st["x"] + math.copysign(min(30 if fast else 12, abs(x - a.st["x"])), d)
                 self.T(a, 535, "inout", x=nx)
-                yield from self.hop(a, 5)
-                yield random.uniform(60, 220)
+                yield from self.hop(a, 7 if fast else 5)
+                yield random.uniform(20, 60) if fast else random.uniform(60, 220)
         else:
-            steps = max(1, round(abs(d) / 8))
-            self.T(a, steps * 210, "linear", x=x)
+            step = 120 if fast else 210
+            steps = max(1, round(abs(d) / (10 if fast else 8)))
+            self.T(a, steps * step, "linear", x=x)
             for i in range(steps):
                 s = 1 if i % 2 else -1
-                yield self.T(a, 210, "inout", legL=22 * s, legR=-22 * s, theta=-3 * s, dy=1.5 * (i % 2))
+                lean = -6 if fast else 0                 # 跑步時身體往前傾
+                yield self.T(a, step, "inout", legL=(30 if fast else 22) * s, legR=-(30 if fast else 22) * s,
+                             theta=-3 * s + lean * (1 if d > 0 else -1) * -1, dy=(3 if fast else 1.5) * (i % 2))
             yield self.T(a, 160, "inout", legL=0, legR=0, theta=0, dy=0)
 
     def wave(self, a):
         part, seq = ("armR", (-80, -50, -80, 0)) if a.kind == "banana" else ("fin", (-30, -5, -30, 0))
         for v in seq:
             yield self.T(a, 275, "inout", **{part: v})
+
+    def spin(self, a, height=12):
+        """跳起來原地轉一圈（左右壓扁再翻面，像紙片人轉身）。"""
+        yield self.T(a, 90, "out", sx=1.1, sy=.88)
+        self.T(a, 260, "out", dy=height)
+        yield self.T(a, 130, "in", sx=.06, sy=1.05)
+        a.flip = -a.flip
+        yield self.T(a, 130, "out", sx=1.0, sy=1.0)
+        self.T(a, 260, "in", dy=0)
+        yield self.T(a, 130, "in", sx=.06)
+        a.flip = -a.flip
+        yield self.T(a, 130, "out", sx=1.0)
+        yield self.T(a, 70, "out", sx=1.08, sy=.92)
+        yield self.T(a, 90, "inout", sx=1.0, sy=1.0)
+
+    def giggle(self, a):
+        """瞇眼張嘴，左右抖著笑。"""
+        a.happy, a.mouth = True, True
+        for th in (-5, 5, -5, 5, -3, 0):
+            yield self.T(a, 85, "inout", theta=th, sy=1.03 if th else 1.0)
+        a.mouth = False
+        yield 250
+
+    def dance(self, a, beats=4):
+        """左右手輪流舉高，每拍跳一下，冒音符。"""
+        for i in range(beats):
+            side = 1 if i % 2 else -1
+            if i % 2 == 0:
+                self.emit(a, "note")
+            if a.kind == "banana":
+                self.T(a, 180, "inout", armL=70 if side < 0 else 10, armR=-70 if side > 0 else -10,
+                       theta=5 * side)
+            else:
+                self.T(a, 180, "inout", fin=-35 if side < 0 else 0, tail=14 * side, theta=5 * side)
+            yield from self.hop(a, 4)
+        yield self.T(a, 160, "inout", armL=0, armR=0, fin=0, tail=0, theta=0)
+
+    def tilt(self, a, deg=10, ms=260):
+        """歪頭。"""
+        yield self.T(a, ms, "inout", theta=deg)
 
     def sway(self, a):
         arms = a.kind == "banana"
@@ -611,15 +763,22 @@ class MascotLane(tk.Canvas):
 
     # ---- 劇本：隨機抽一段 + 狀態反應 ------------------------------------
     def _episode(self):
-        yield from random.choice((self._peek, self._cross, self._duet, self._parade))()
+        pool = (self._peek, self._cross, self._duet, self._parade,
+                self._hug, self._sleepy, self._chase, self._twirl, self._dance_solo)
+        yield from random.choice(pool)()
 
     def _celebrate(self):
         a = random.choice(self.actors)
         a.st["x"] = random.uniform(a.max_x * 0.2, max(a.max_x * 0.8, 1.0))
         a.face(random.choice((-1, 1)))
         yield from self.up(a, 0.0, 520)
+        a.happy = True
+        self.emit(a, "spark", 2)
         yield from self.together(self.hop(a, 8), self.wave(a))
+        self.emit(a, "heart", 2)
+        yield from self.spin(a, 10)
         yield from self.say(a)
+        a.happy = False
         yield from self.down(a, 460)
 
     def _curious(self):
@@ -627,9 +786,13 @@ class MascotLane(tk.Canvas):
         a.st["x"] = random.uniform(a.max_x * 0.55, max(a.max_x * 0.92, 1.0))
         a.face(-1)
         yield from self.up(a, 0.52, 620)
-        yield 550
+        yield 450
+        yield from self.tilt(a, 10)
         yield from self._blink(a, twice=True)
-        yield 800
+        yield 350
+        yield from self.tilt(a, -8)
+        yield 500
+        yield from self.tilt(a, 0, 200)
         yield from self.down(a, 460)
 
     def _peek(self):
@@ -702,12 +865,123 @@ class MascotLane(tk.Canvas):
             jobs.append(self.spawn(self._delayed(i * 120, self.sway(a))))
         while not all(j["done"] for j in jobs):
             yield FRAME_MS
+        for a in order:
+            a.happy = True
+            self.emit(a, "heart")
+            yield 120
         yield from self.say(self.fat)
         yield from self.say(self.ban)
+        for a in order:
+            a.happy = False
         for a in (self.slim, self.ban, self.fat):
             self.spawn(self.down(a))
             yield 200
         yield 600
+
+    def _hug(self):
+        """鯊鯊和蕉蕉從兩邊走到中間，靠在一起冒愛心。"""
+        s, b = random.choice((self.fat, self.slim)), self.ban
+        mid = self.winfo_width() / 2
+        s.st["x"] = max(0.0, mid * .45 - s.w)
+        b.st["x"] = min(b.max_x, mid * 1.45)
+        s.face(1)
+        self.spawn(self.up(s))
+        yield 200
+        yield from self.up(b)
+        yield 250
+        yield from self.together(self.move_to(s, mid - s.w - 1, fast=True), self.move_to(b, mid - 3))
+        s.face(1)
+        yield 200
+        yield from self.together(self.tilt(s, 9, 320), self.tilt(b, -9, 320))
+        s.happy = b.happy = True
+        for _ in range(3):
+            self.emit(s if random.random() < .5 else b, "heart", spread=.2)
+            yield 260
+        yield from self.say(s)
+        yield from self.say(b)
+        yield from self.together(self.tilt(s, 0), self.tilt(b, 0))
+        s.happy = b.happy = False
+        self.spawn(self.down(s))
+        yield 150
+        yield from self.down(b)
+
+    def _sleepy(self):
+        """探出頭打瞌睡：眼睛越來越瞇、冒 Zzz、打個呵欠，最後驚醒縮回去。"""
+        a = random.choice(self.actors)
+        a.st["x"] = random.uniform(0, a.max_x)
+        a.face(random.choice((-1, 1)))
+        yield from self.up(a, .42, 760)
+        a.sleepy = True
+        yield self.T(a, 700, "inout", eye=.4, theta=6)
+        for _ in range(2):
+            self.emit(a, "zzz", spread=.25)
+            yield 550
+        a.mouth = True                          # 呵欠
+        yield self.T(a, 500, "out", sx=1.06, sy=.95)
+        yield 250
+        a.mouth = False
+        yield self.T(a, 300, "inout", sx=1.0, sy=1.0, eye=.12)
+        for _ in range(2):
+            self.emit(a, "zzz", spread=.25)
+            yield 600
+        a.sleepy = False                        # 驚醒！
+        yield self.T(a, 90, "out", eye=1.1, theta=0)
+        yield from self.hop(a, 6)
+        yield 150
+        yield from self.down(a, 360)
+        a.st["eye"] = 1.0
+
+    def _chase(self):
+        """蕉蕉從右邊跑過去，鯊鯊一路跳著追。"""
+        s, b = random.choice((self.fat, self.slim)), self.ban
+        b.st["x"] = s.st["x"] = b.max_x
+        yield from self.up(b, 0.0, 450)
+        self.emit(b, "note")
+        job = self.spawn(self.together(self.move_to(b, 0.0, fast=True), self.say(b)))
+        yield 700
+        s.st["x"] = s.max_x
+        s.face(-1)
+        yield from self.up(s, 0.0, 450)
+        yield from self.together(self.move_to(s, 0.0, fast=True), self.say(s))
+        while not job["done"]:
+            yield FRAME_MS
+        s.face(1)
+        s.happy = b.happy = True
+        self.emit(s, "heart")
+        yield from self.together(self.hop(s, 7), self.hop(b, 7))
+        yield 250
+        s.happy = b.happy = False
+        self.spawn(self.down(b))
+        yield 150
+        yield from self.down(s)
+
+    def _twirl(self):
+        """冒出來轉一圈，閃閃發亮。"""
+        a = random.choice(self.actors)
+        a.st["x"] = random.uniform(a.max_x * .15, max(a.max_x * .85, 1.0))
+        a.face(random.choice((-1, 1)))
+        yield from self.up(a)
+        yield 250
+        self.emit(a, "spark", 2)
+        yield from self.spin(a)
+        a.happy = True
+        yield from self.say(a)
+        a.happy = False
+        yield from self.down(a)
+
+    def _dance_solo(self):
+        """一隻出來跳舞，跳完瞇眼。"""
+        a = random.choice((self.ban, self.ban, self.fat, self.slim))
+        a.st["x"] = random.uniform(a.max_x * .2, max(a.max_x * .8, 1.0))
+        a.face(random.choice((-1, 1)))
+        yield from self.up(a)
+        yield 200
+        yield from self.dance(a, 6)
+        a.happy = True
+        self.emit(a, "heart")
+        yield from self.say(a)
+        a.happy = False
+        yield from self.down(a)
 
     @staticmethod
     def _delayed(ms, gen):
