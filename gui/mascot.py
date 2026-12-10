@@ -243,7 +243,7 @@ class Actor:
 
     @property
     def max_x(self):
-        return max(0.0, self.cv.winfo_width() - self.w - 16)
+        return max(0.0, self.cv.winfo_width() - self.w - 8)
 
     @property
     def out(self):
@@ -274,7 +274,7 @@ class Actor:
         c, s_ = math.cos(th), math.sin(th)
         ax, ay = self.anchor
         k = self.s
-        base_x = st["x"] + self.w / 2 + 8
+        base_x = st["x"] + self.w / 2 + 4
         base_y = ground + st["rise"] * (self.h + 8) - st["dy"]
         self.last_rect = (base_x - self.w / 2, base_y - self.h,
                           base_x + self.w / 2, min(ground, base_y))
@@ -463,7 +463,7 @@ class MascotLane(tk.Canvas):
         self._timer = None
         if not self.enabled:
             return
-        if self.running or not self.winfo_ismapped() or self.winfo_width() < 80:
+        if self.running or not self.winfo_ismapped() or self.winfo_width() < 56:
             self._schedule(self.gap)
             return
         self.running = True
@@ -472,7 +472,7 @@ class MascotLane(tk.Canvas):
 
     def react(self, kind):
         """對執行狀態做低調反應（done / warn），內建冷卻避免洗版。"""
-        if not self.enabled or self.running or not self.winfo_ismapped() or self.winfo_width() < 80:
+        if not self.enabled or self.running or not self.winfo_ismapped() or self.winfo_width() < 56:
             return
         now = time.monotonic()
         cooldown = 25.0 if kind == "done" else 45.0
@@ -669,7 +669,7 @@ class MascotLane(tk.Canvas):
     def _parade(self):
         """三隻排隊冒出來，一起慢慢晃兩下。"""
         order = [self.fat, self.ban, self.slim]
-        room = max(0.0, self.winfo_width() - 16 - sum(a.w for a in order))
+        room = max(0.0, self.winfo_width() - 8 - sum(a.w for a in order))
         gap = max(0.0, room / 2)
         x = 0.0
         for a in order:
