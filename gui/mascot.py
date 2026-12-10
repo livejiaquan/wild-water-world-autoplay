@@ -1,19 +1,16 @@
-"""介面上的吉祥物：胖鯊鯊、瘦鯊鯊和蕉蕉（放在哪裡由 app.py 依視窗寬度決定）。
+"""介面上的吉祥物：胖鯊鯊、瘦鯊鯊和蕉蕉。
 
-平常看不到。隔一陣子會有人從下面卡片的上框後面冒出來，站在框線上
-蹦一蹦、走一走、講一句（鯊鯊只會說「鯊鯊鯊」，蕉蕉只會說「蕉」），再縮回去。
-
-角色是用 Canvas 的多邊形畫的，不是圖片：Retina 螢幕上 Tk 的圖片會糊，
-向量圖形才清楚。每一格動畫把頂點重新算一次位置（呼吸、眨眼、擺尾、跳躍
-都是對頂點做旋轉縮放），一隻角色大概二十個圖形，三隻一起動也不吃力。
-跟 bot 的邏輯完全無關，只是裝飾。
+平常安靜躲在卡片上框後面；隔一陣子會冒出來站在框線上蹦一蹦、走一走、
+講一句（鯊鯊只會說「鯊鯊鯊」，蕉蕉只會說「蕉」），再縮回去。
+點牠們會有小反應，雙擊空白處也能隨時把牠們叫出來玩；任務收工或遇到狀況時
+也會低調探頭陪你（有冷卻時間，不會搶走對執行紀錄的注意力）。
 """
 import math
 import random
 import time
 import tkinter as tk
 
-from widgets import BG, font, mix, rounded_rect
+from widgets import BG, BORDER, font, mix, rounded_points, rounded_rect
 
 INK = "#22303f"
 MOUTH = "#9b3344"
@@ -23,8 +20,8 @@ BELLY = "#f6f8fb"
 YEL, YEL2, STEM, SHOE = "#ffd95a", "#e9b82c", "#7a5534", "#ff7b7b"
 
 FRAME_MS = 33                 # 約 30 fps
-FIRST_GAP = (20, 45)          # 開介面後多久第一次出場（秒）
-GAP = (45, 150)               # 之後每段之間隔多久（秒）
+FIRST_GAP = (8, 18)           # 開介面後多久第一次出場（秒）
+GAP = (40, 115)               # 之後每段之間隔多久（秒）
 
 
 # ---- 幾何小工具 ---------------------------------------------------------
@@ -115,7 +112,6 @@ def _rot(pts, pivot, deg):
 
 
 # ---- 角色造型 -----------------------------------------------------------
-# 每個圖形：(種類, 頂點, 部位, 顯示條件, 樣式)。座標用設計稿的 SVG 單位，畫的時候再縮放。
 def _shark_shapes(a, b, body, edge):
     cx, cy, x0 = 100, 80, 100 - a
     sw = 2.4
@@ -225,6 +221,10 @@ class Actor:
         self.flip, self.mouth, self.text, self.side = 1, False, None, None
         self.phase = random.random() * 10
         self.next_blink = 0.0
+        self.poked_until = 0.0
+        self.last_rect = None
+        # 腳底在卡片邊框上的微弱接觸陰影
+        self.shadow = canvas.create_oval(0, 0, 1, 1, fill=mix(BG, "#000000", 0.6), outline="")
         self.items = []
         for kind_, _pts, _part, _show, style in self.shapes:
             if kind_ == "poly":
@@ -238,12 +238,12 @@ class Actor:
         self.bubble = [rounded_rect(canvas, 0, 0, 1, 1, 7, fill="#ffffff", outline=""),
                        canvas.create_polygon(0, 0, 0, 0, 0, 0, fill="#ffffff", outline=""),
                        canvas.create_text(0, 0, text="", fill="#1b2430", font=font(10, "bold"))]
-        for it in self.items + self.bubble:
+        for it in [self.shadow, *self.items, *self.bubble]:
             canvas.itemconfigure(it, state="hidden")
 
     @property
     def max_x(self):
-        return max(0.0, self.cv.winfo_width() - self.w)
+        return max(0.0, self.cv.winfo_width() - self.w - 16)
 
     @property
     def out(self):
@@ -254,10 +254,17 @@ class Actor:
         if self.kind == "shark" and d:
             self.flip = -1 if d > 0 else 1
 
+    def hit_test(self, x, y):
+        if not self.out or not self.last_rect:
+            return False
+        x0, y0, x1, y1 = self.last_rect
+        return (x0 - 6) <= x <= (x1 + 6) and (y0 - 6) <= y <= (y1 + 6)
+
     def draw(self, now, ground):
         st = self.st
         if not self.out:
-            for it in self.items + self.bubble:
+            self.last_rect = None
+            for it in [self.shadow, *self.items, *self.bubble]:
                 self.cv.itemconfigure(it, state="hidden")
             return
         breath = math.sin((now + self.phase) * 2 * math.pi / 3.6)
@@ -267,8 +274,20 @@ class Actor:
         c, s_ = math.cos(th), math.sin(th)
         ax, ay = self.anchor
         k = self.s
-        base_x = st["x"] + self.w / 2
+        base_x = st["x"] + self.w / 2 + 8
         base_y = ground + st["rise"] * (self.h + 8) - st["dy"]
+        self.last_rect = (base_x - self.w / 2, base_y - self.h,
+                          base_x + self.w / 2, min(ground, base_y))
+
+        # 腳底接觸陰影（跳起來時縮一點）
+        sh_scale = max(0.35, 1.0 - st["dy"] / 18.0) * max(0.0, 1.0 - st["rise"])
+        if sh_scale > 0.12:
+            sw = self.w * 0.34 * sh_scale
+            self.cv.coords(self.shadow, base_x - sw, ground - 3, base_x + sw, ground + 1)
+            self.cv.itemconfigure(self.shadow, state="normal")
+        else:
+            self.cv.itemconfigure(self.shadow, state="hidden")
+
         angles = dict(st)
         if self.kind == "shark":
             angles["tail"] = st["tail"] + 4 * math.sin((now + self.phase) * 2 * math.pi / 2.6)
@@ -280,7 +299,6 @@ class Actor:
             if part == "eye":
                 px, py = self.pivots["eye"]
                 e = st["eye"]
-                # 眨眼是畫面上的上下壓扁；鯊鯊轉了 -90 度，所以壓的是原本的 x 軸
                 pts = [(px + (x - px) * e, y) for x, y in pts] if upright else \
                       [(x, py + (y - py) * e) for x, y in pts]
             elif part:
@@ -305,24 +323,29 @@ class Actor:
         self.cv.itemconfigure(txt, text=self.text, state="normal")
         x0, y0, x1, y1 = self.cv.bbox(txt)
         tw, thh = x1 - x0, y1 - y0
-        bw, bh = tw + 12, thh + 2
+        bw, bh = tw + 14, thh + 4
         W = self.cv.winfo_width()
-        by = top + 6 - bh - 4                       # 泡泡下緣壓在頭頂一點點
+        by = top + 4 - bh - 4
         if by >= 1:
-            bx = min(max(cx - bw / 2, 1), W - bw - 1)
-            tx = min(max(cx, bx + 7), bx + bw - 7)
-        else:                                       # 頭頂放不下（瘦鯊鯊比較高）：改放在頭旁邊
-            by = 1
-            if self.side is None:                   # 講一句話的途中泡泡不換邊
+            bx = min(max(cx - bw / 2, 2), max(2, W - bw - 2))
+            tx = min(max(cx, bx + 8), bx + bw - 8)
+            tip_pts = (tx - 3.5, by + bh - 1, tx + 3.5, by + bh - 1, tx, by + bh + 4)
+        else:
+            by = 2
+            if self.side is None:
                 self.side = cx < W / 2
             right = self.side
-            bx = cx + 4 if right else cx - 4 - bw
-            bx = min(max(bx, 1), W - bw - 1)
-            tx = bx + 7 if right else bx + bw - 7
+            bx = cx + self.w * 0.48 if right else cx - self.w * 0.48 - bw
+            bx = min(max(bx, 2), max(2, W - bw - 2))
+            tx = bx if right else bx + bw
+            mid_y = min(by + bh - 5, max(by + 5, top + 12))
+            tip_pts = (tx + (2 if right else -2), mid_y - 3.5,
+                       tx + (2 if right else -2), mid_y + 3.5,
+                       tx + (-4 if right else 4), mid_y)
         self.cv.coords(txt, bx + bw / 2, by + bh / 2)
-        self.cv.delete(box)
-        self.bubble[0] = box = rounded_rect(self.cv, bx, by, bx + bw, by + bh, 7, fill="#ffffff", outline="")
-        self.cv.coords(tip, tx - 3.5, by + bh - 1, tx + 3.5, by + bh - 1, tx, by + bh + 4)
+        self.cv.coords(box, *rounded_points(bx, by, bx + bw, by + bh, 7))
+        self.cv.itemconfigure(box, state="normal")
+        self.cv.coords(tip, *tip_pts)
         self.cv.itemconfigure(tip, state="normal")
         self.cv.tag_raise(box)
         self.cv.tag_raise(tip)
@@ -338,20 +361,86 @@ EASE = {
 
 
 class MascotLane(tk.Canvas):
-    """右上角那塊空位。底邊要剛好對齊下面卡片的上框，角色才會像站在框線上。"""
+    """卡片上緣的彩蛋舞台：底邊緊貼下面主卡片的上框。"""
 
     def __init__(self, master, bg=BG, scale=1.0, first_gap=FIRST_GAP, gap=GAP):
-        super().__init__(master, bg=bg, highlightthickness=0, bd=0)
+        super().__init__(master, bg=bg, height=int(52 * scale),
+                         highlightthickness=0, bd=0)
         self.gap = gap
-        self.fat = Actor(self, "shark", 44 * scale, "鯊鯊鯊", a=54, b=41, body="#6aa7dc", edge="#4a87c2")
-        self.slim = Actor(self, "shark", 48 * scale, "鯊鯊鯊", a=62, b=25, body="#7fb6e4", edge="#5a93c9")
-        self.ban = Actor(self, "banana", 37 * scale, "蕉")
+        self.enabled = True
+        self.fat = Actor(self, "shark", 42 * scale, "鯊鯊鯊", a=54, b=41, body="#6aa7dc", edge="#4a87c2")
+        self.slim = Actor(self, "shark", 46 * scale, "鯊鯊鯊", a=62, b=25, body="#7fb6e4", edge="#5a93c9")
+        self.ban = Actor(self, "banana", 36 * scale, "蕉")
         self.actors = [self.fat, self.slim, self.ban]
         self.tweens, self.jobs = [], []
         self.running = False
-        self.after(int(random.uniform(*first_gap) * 1000), self.play)
+        self._last_react = {"done": 0.0, "warn": 0.0}
+        self._timer = None
 
-    # ---- 動畫引擎：補間 + 用 generator 寫的劇本 -------------------------
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda e: self.configure(cursor="arrow"))
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Double-Button-1>", self._on_double_click)
+        self._schedule(first_gap)
+
+    def _schedule(self, span):
+        if self._timer is not None:
+            try:
+                self.after_cancel(self._timer)
+            except tk.TclError:
+                pass
+            self._timer = None
+        if self.enabled:
+            self._timer = self.after(int(random.uniform(*span) * 1000), self.play)
+
+    def set_enabled(self, v):
+        self.enabled = bool(v)
+        if not self.enabled:
+            if self._timer is not None:
+                try:
+                    self.after_cancel(self._timer)
+                except tk.TclError:
+                    pass
+                self._timer = None
+            self.tweens.clear()
+            self.jobs.clear()
+            self.running = False
+            for a in self.actors:
+                a.st["rise"] = 1.0
+                a.text = None
+                a.draw(time.monotonic(), self.winfo_height())
+        else:
+            if not self.running and self._timer is None:
+                self._schedule((2, 6))
+
+    # ---- 滑鼠互動 -------------------------------------------------------
+    def _actor_at(self, x, y):
+        for a in reversed(self.actors):
+            if a.hit_test(x, y):
+                return a
+        return None
+
+    def _on_motion(self, e):
+        hit = self._actor_at(e.x, e.y) if self.enabled else None
+        self.configure(cursor="hand2" if hit else "arrow")
+
+    def _on_click(self, e):
+        if not self.enabled:
+            return
+        a = self._actor_at(e.x, e.y)
+        now = time.monotonic()
+        if a and now >= a.poked_until:
+            a.poked_until = now + 1.2
+            self.spawn(self._poke(a))
+            if not self.running:
+                self.running = True
+                self._frame()
+
+    def _on_double_click(self, e):
+        if self.enabled and not self.running and not self._actor_at(e.x, e.y):
+            self.play()
+
+    # ---- 動畫引擎：補間 + generator 劇本 --------------------------------
     def T(self, actor, ms, ease="inout", **to):
         now = time.monotonic()
         for k, v in to.items():
@@ -370,15 +459,39 @@ class MascotLane(tk.Canvas):
             yield FRAME_MS
 
     def play(self):
-        """馬上演一段（測試和第一次出場都用這個）。"""
-        if self.running or not self.winfo_ismapped() or self.winfo_width() < 60:
-            self.after(int(random.uniform(*self.gap) * 1000), self.play)
+        """隨機演一段戲。"""
+        self._timer = None
+        if not self.enabled:
+            return
+        if self.running or not self.winfo_ismapped() or self.winfo_width() < 80:
+            self._schedule(self.gap)
             return
         self.running = True
         self.spawn(self._episode())
         self._frame()
 
+    def react(self, kind):
+        """對執行狀態做低調反應（done / warn），內建冷卻避免洗版。"""
+        if not self.enabled or self.running or not self.winfo_ismapped() or self.winfo_width() < 80:
+            return
+        now = time.monotonic()
+        cooldown = 25.0 if kind == "done" else 45.0
+        if now - self._last_react.get(kind, 0.0) < cooldown:
+            return
+        self._last_react[kind] = now
+        if self._timer is not None:
+            try:
+                self.after_cancel(self._timer)
+            except tk.TclError:
+                pass
+            self._timer = None
+        self.running = True
+        self.spawn(self._celebrate() if kind == "done" else self._curious())
+        self._frame()
+
     def _frame(self):
+        if not self.enabled:
+            return
         now = time.monotonic()
         for t in self.tweens[:]:
             actor, key, a, b, t0, dur, ease = t
@@ -406,7 +519,7 @@ class MascotLane(tk.Canvas):
             self.running = False
             for a in self.actors:
                 a.draw(now, ground)
-            self.after(int(random.uniform(*self.gap) * 1000), self.play)
+            self._schedule(self.gap)
 
     # ---- 小動作 ---------------------------------------------------------
     def _blink(self, a, twice=False):
@@ -443,19 +556,24 @@ class MascotLane(tk.Canvas):
         a.text = None
         yield 150
 
+    def _poke(self, a):
+        yield from self.together(self.hop(a, 9), self.wave(a))
+        if not a.text:
+            yield from self.say(a)
+
     def move_to(self, a, x):
         x = max(0.0, min(a.max_x, x))
         d = x - a.st["x"]
         if abs(d) < 1:
             return
         a.face(d)
-        if a.kind == "shark":                  # 用尾巴一蹦一蹦
+        if a.kind == "shark":
             while abs(x - a.st["x"]) > 1:
                 nx = a.st["x"] + math.copysign(min(12, abs(x - a.st["x"])), d)
                 self.T(a, 535, "inout", x=nx)
                 yield from self.hop(a, 5)
                 yield random.uniform(60, 220)
-        else:                                  # 蕉蕉用腳走
+        else:
             steps = max(1, round(abs(d) / 8))
             self.T(a, steps * 210, "linear", x=x)
             for i in range(steps):
@@ -475,9 +593,28 @@ class MascotLane(tk.Canvas):
                 extra = dict(armL=50 if th else 0, armR=-50 if th else 0) if arms else {}
                 yield self.T(a, 325, "inout", theta=th, dy=dy, **extra)
 
-    # ---- 劇本：每次隨機抽一段 --------------------------------------------
+    # ---- 劇本：隨機抽一段 + 狀態反應 ------------------------------------
     def _episode(self):
         yield from random.choice((self._peek, self._cross, self._duet, self._parade))()
+
+    def _celebrate(self):
+        a = random.choice(self.actors)
+        a.st["x"] = random.uniform(a.max_x * 0.2, max(a.max_x * 0.8, 1.0))
+        a.face(random.choice((-1, 1)))
+        yield from self.up(a, 0.0, 520)
+        yield from self.together(self.hop(a, 8), self.wave(a))
+        yield from self.say(a)
+        yield from self.down(a, 460)
+
+    def _curious(self):
+        a = random.choice(self.actors)
+        a.st["x"] = random.uniform(a.max_x * 0.55, max(a.max_x * 0.92, 1.0))
+        a.face(-1)
+        yield from self.up(a, 0.52, 620)
+        yield 550
+        yield from self._blink(a, twice=True)
+        yield 800
+        yield from self.down(a, 460)
 
     def _peek(self):
         """只探出上半身，眨眨眼，有時說一句。"""
@@ -514,7 +651,7 @@ class MascotLane(tk.Canvas):
     def _duet(self):
         """鯊鯊說鯊鯊鯊，蕉蕉從另一邊冒出來回一聲蕉。"""
         s, b = random.choice((self.fat, self.slim)), self.ban
-        s.st["x"], b.st["x"] = 4.0, b.max_x - 4
+        s.st["x"], b.st["x"] = 4.0, max(4.0, b.max_x - 4)
         s.face(1)
         yield from self.up(s)
         yield 300
@@ -532,7 +669,7 @@ class MascotLane(tk.Canvas):
     def _parade(self):
         """三隻排隊冒出來，一起慢慢晃兩下。"""
         order = [self.fat, self.ban, self.slim]
-        room = self.winfo_width() - sum(a.w for a in order)
+        room = max(0.0, self.winfo_width() - 16 - sum(a.w for a in order))
         gap = max(0.0, room / 2)
         x = 0.0
         for a in order:

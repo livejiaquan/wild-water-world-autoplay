@@ -1,23 +1,28 @@
-"""介面用的自製元件。
+"""介面用的自製元件與視覺設計系統。
 
-macOS 上 Tkinter 原生按鈕不能改顏色、不能圓角，所以按鈕、分段切換、勾選框
-都用 Canvas / Label 自己畫。顏色和字型集中在這裡，改風格只要改這個檔。
+macOS 上 Tkinter 原生按鈕與圓角控制項受限，所以卡片、按鈕、分段切換、
+滑動開關、狀態膠囊都透過 Canvas 幾何繪製，確保 Retina 螢幕下邊緣銳利。
 """
+import math
 import tkinter as tk
 
-# ---- 配色（深色、海洋感）------------------------------------------
-BG = "#0d1117"          # 視窗底色
-CARD = "#161b22"        # 卡片
-CARD_HI = "#1c2430"     # 卡片裡再一層（統計格、輸入框）
-BORDER = "#263241"
-TEXT = "#e6edf3"
-MUTED = "#8b98a5"
-FAINT = "#5c6773"
-ACCENT = "#2dd4bf"      # 海水綠，選取中的分段、焦點框
+# ---- 配色（深海夜色 + 生物螢光青）----------------------------------
+BG = "#0b0f14"          # 視窗底色
+CARD = "#131922"        # 主卡片底色
+CARD_HI = "#1a222e"     # 卡片內第二層（統計格、輸入框、選項群組）
+CARD_HOVER = "#212b3a"  # 滑過微亮底色
+BORDER = "#243040"      # 細邊框
+BORDER_HI = "#33445a"   # 較強調的邊框
+TEXT = "#edf2f7"
+MUTED = "#8c9bab"
+FAINT = "#566373"
+ACCENT = "#2dd4bf"      # 海水青綠
 GREEN = "#22c55e"
 AMBER = "#f59e0b"
 RED = "#ef4444"
 BLUE = "#60a5fa"
+PURPLE = "#a78bfa"
+LOG_BG = "#080b0f"      # 執行紀錄深槽底色
 
 FONT = "PingFang TC"
 MONO = "Menlo"
@@ -28,45 +33,141 @@ def font(size, weight="normal"):
 
 
 def mix(color, other, t):
-    """兩個顏色混合，t=0 是 color，t=1 是 other。拿來做滑過變亮、停用變暗。"""
+    """兩個顏色線性混合，t=0 是 color，t=1 是 other。"""
+    t = max(0.0, min(1.0, t))
     a = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
     b = [int(other[i:i + 2], 16) for i in (1, 3, 5)]
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
 
 
+def rounded_points(x0, y0, x1, y1, r, steps=6):
+    """產生真圓弧角的頂點座標（比 smooth=True 十二點多邊形更平順銳利）。"""
+    w = max(0.0, x1 - x0)
+    h = max(0.0, y1 - y0)
+    r = max(0.0, min(r, w / 2, h / 2))
+    if r <= 0.5:
+        return [x0, y0, x1, y0, x1, y1, x0, y1]
+    pts = []
+    corners = (
+        (x1 - r, y0 + r, -math.pi / 2, 0.0),
+        (x1 - r, y1 - r, 0.0, math.pi / 2),
+        (x0 + r, y1 - r, math.pi / 2, math.pi),
+        (x0 + r, y0 + r, math.pi, 3 * math.pi / 2),
+    )
+    for cx, cy, a0, a1 in corners:
+        for i in range(steps + 1):
+            a = a0 + (a1 - a0) * (i / steps)
+            pts.append(cx + r * math.cos(a))
+            pts.append(cy + r * math.sin(a))
+    return pts
+
+
 def rounded_rect(canvas, x0, y0, x1, y1, r, **kw):
-    """畫圓角矩形。Tk 沒有內建，用平滑多邊形湊出來。"""
-    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
-           x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-    return canvas.create_polygon(pts, smooth=True, **kw)
+    """畫真圓角矩形。"""
+    return canvas.create_polygon(rounded_points(x0, y0, x1, y1, r), **kw)
+
+
+class RoundedCard(tk.Frame):
+    """真圓角卡片容器：底層 Canvas 繪製圓角與細邊框，會隨寬高自動重繪。"""
+
+    def __init__(self, master, *, bg=BG, fill=CARD, border=BORDER,
+                 radius=14, padx=18, pady=14):
+        super().__init__(master, bg=bg, highlightthickness=0, bd=0)
+        self._fill = fill
+        self._border = border
+        self._radius = radius
+        self._bg_canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self._bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        # 內縮避開四個圓角弧度，確保圓角完整外露不被矩形 inner 蓋住
+        inset_x = max(6, min(padx, radius // 2 + 2))
+        inset_y = max(6, min(pady, radius // 2 + 2))
+        self.inner = tk.Frame(
+            self, bg=fill,
+            padx=max(0, padx - inset_x),
+            pady=max(0, pady - inset_y),
+        )
+        self.inner.pack(fill="both", expand=True, padx=inset_x, pady=inset_y)
+        self._last_size = (0, 0)
+        self.bind("<Configure>", self._on_configure, add="+")
+
+    def _on_configure(self, e):
+        size = (e.width, e.height)
+        if size == self._last_size or e.width < 8 or e.height < 8:
+            return
+        self._last_size = size
+        self._redraw(e.width, e.height)
+
+    def _redraw(self, w, h):
+        cv = self._bg_canvas
+        cv.delete("all")
+        rounded_rect(cv, 1, 1, w - 1, h - 1, self._radius,
+                     fill=self._fill, outline=self._border, width=1.2)
+        # 頂端一條極淡的高光線，增加卡片立體感
+        r = min(self._radius, w / 2 - 2)
+        if w > 2 * r + 8:
+            cv.create_line(r + 2, 2, w - r - 2, 2,
+                           fill=mix(self._fill, "#ffffff", 0.06), width=1)
+
+    def set_style(self, *, fill=None, border=None):
+        if fill is not None:
+            self._fill = fill
+            self.inner.configure(bg=fill)
+        if border is not None:
+            self._border = border
+        w, h = self.winfo_width(), self.winfo_height()
+        if w >= 8 and h >= 8:
+            self._redraw(w, h)
+
+
+def card(master, padx=20, pady=16, *, bg=BG, fill=CARD, border=BORDER, radius=14):
+    """建立一張圓角卡片，回傳 (outer, inner)。"""
+    outer = RoundedCard(master, bg=bg, fill=fill, border=border,
+                        radius=radius, padx=padx, pady=pady)
+    return outer, outer.inner
 
 
 class RoundButton(tk.Canvas):
-    """圓角按鈕。style: "solid"（實心）或 "outline"（外框）。"""
+    """圓角按鈕。style: "solid"（實心）、"outline"（外框）或 "soft"（淡底色）。"""
 
-    def __init__(self, master, text, command, color, *, width=150, height=46,
-                 radius=14, size=15, style="solid", bg=CARD):
+    def __init__(self, master, text, command, color, *, width=150, height=44,
+                 radius=12, size=14, style="solid", bg=BG):
         super().__init__(master, width=width, height=height, bg=bg,
-                         highlightthickness=0, bd=0)
+                         highlightthickness=0, bd=0, cursor="hand2")
         self.text, self.command, self.color = text, command, color
         self.w, self.h, self.r, self.size, self.style = width, height, radius, size, style
-        self.enabled, self.hover = True, False
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<ButtonRelease-1>", self._click)
+        self.enabled, self.hover, self.pressed = True, False, False
+        self.bind("<Enter>", lambda e: self._set_state(hover=True))
+        self.bind("<Leave>", lambda e: self._set_state(hover=False, pressed=False))
+        self.bind("<ButtonPress-1>", lambda e: self._set_state(pressed=True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Configure>", self._on_resize, add="+")
         self._draw()
 
-    def _set_hover(self, v):
-        self.hover = v
+    def _on_resize(self, e):
+        if e.width > 10 and e.height > 10 and (e.width != self.w or e.height != self.h):
+            self.w, self.h = e.width, e.height
+            self._draw()
+
+    def _set_state(self, *, hover=None, pressed=None):
+        if hover is not None:
+            self.hover = hover
+        if pressed is not None:
+            self.pressed = pressed if self.enabled else False
         self._draw()
 
-    def _click(self, _):
-        if self.enabled and self.command:
+    def _release(self, e):
+        was_pressed = self.pressed
+        self.pressed = False
+        inside = 0 <= e.x <= self.w and 0 <= e.y <= self.h
+        self._draw()
+        if self.enabled and was_pressed and inside and self.command:
             self.command()
 
     def set_enabled(self, v):
-        self.enabled = v
-        self.configure(cursor="hand2" if v else "arrow")
+        self.enabled = bool(v)
+        if not self.enabled:
+            self.pressed = False
+        self.configure(cursor="hand2" if self.enabled else "arrow")
         self._draw()
 
     def set_text(self, text, color=None):
@@ -77,37 +178,79 @@ class RoundButton(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
+        w, h = max(12, self.w), max(12, self.h)
         c = self.color
         if not self.enabled:
-            fill, line, fg = (CARD_HI, BORDER, FAINT)
-            if self.style == "outline":
-                fill = self["bg"]
+            fill = self["bg"] if self.style == "outline" else CARD_HI
+            line, fg = BORDER, FAINT
         elif self.style == "outline":
-            fill = mix(self["bg"], c, 0.18 if self.hover else 0.0)
-            line, fg = c, c
+            t = 0.24 if self.pressed else (0.14 if self.hover else 0.0)
+            fill = mix(self["bg"], c, t)
+            line, fg = mix(c, BORDER_HI, 0.2 if not self.hover else 0.0), c
+        elif self.style == "soft":
+            t = 0.28 if self.pressed else (0.20 if self.hover else 0.13)
+            fill = mix(self["bg"], c, t)
+            line = mix(self["bg"], c, 0.55 if self.hover else 0.38)
+            fg = mix(c, "#ffffff", 0.25)
         else:
-            fill = mix(c, "#ffffff", 0.12) if self.hover else c
-            line, fg = fill, "#0b1015"
-        rounded_rect(self, 1, 1, self.w - 1, self.h - 1, self.r,
-                     fill=fill, outline=line, width=1.5)
-        self.create_text(self.w / 2, self.h / 2, text=self.text, fill=fg,
+            if self.pressed:
+                fill = mix(c, "#000000", 0.14)
+            elif self.hover:
+                fill = mix(c, "#ffffff", 0.12)
+            else:
+                fill = c
+            line, fg = fill, "#081014"
+        dy = 1 if self.pressed and self.enabled else 0
+        rounded_rect(self, 1, 1 + dy, w - 1, h - 1, self.r,
+                     fill=fill, outline=line, width=1.4)
+        if self.enabled and self.style == "solid" and not self.pressed:
+            r = min(self.r, w / 2 - 4)
+            if w > 2 * r + 10:
+                self.create_line(r + 2, 2, w - r - 2, 2,
+                                 fill=mix(fill, "#ffffff", 0.28), width=1)
+        self.create_text(w / 2, h / 2 + dy * 0.5, text=self.text, fill=fg,
                          font=font(self.size, "bold"))
 
 
 class Segmented(tk.Canvas):
-    """分段切換（像 iOS 的 Segmented Control），取代原生分頁。"""
+    """自適應寬度的分段切換列，支援 Hover 微亮與執行中圓點提示。"""
 
-    def __init__(self, master, items, command, *, width=360, height=40, bg=BG):
+    def __init__(self, master, items, command, *, width=360, height=40,
+                 bg=BG, track=CARD, pill=CARD_HI, text_size=13):
         super().__init__(master, width=width, height=height, bg=bg,
                          highlightthickness=0, bd=0, cursor="hand2")
-        self.items, self.command = items, command
+        self.items, self.command = list(items), command
         self.w, self.h, self.index = width, height, 0
+        self.track, self.pill, self.text_size = track, pill, text_size
+        self.hover_idx = None
+        self.dots = {}      # {index: color} 例如正在執行的分頁加上狀態圓點
+        self.badge_colors = {}  # {index: accent_color} 自訂選中邊框色
         self.bind("<ButtonRelease-1>", self._click)
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: self._set_hover(None))
+        self.bind("<Configure>", self._on_resize, add="+")
         self._draw()
 
+    def _on_resize(self, e):
+        if e.width > 20 and (e.width != self.w or e.height != self.h):
+            self.w, self.h = e.width, e.height
+            self._draw()
+
+    def _seg_at(self, x):
+        if not self.items:
+            return 0
+        return min(len(self.items) - 1, max(0, int(x / (self.w / len(self.items)))))
+
+    def _motion(self, e):
+        self._set_hover(self._seg_at(e.x))
+
+    def _set_hover(self, idx):
+        if idx != self.hover_idx:
+            self.hover_idx = idx
+            self._draw()
+
     def _click(self, e):
-        i = min(len(self.items) - 1, max(0, int(e.x / (self.w / len(self.items)))))
-        self.select(i)
+        self.select(self._seg_at(e.x))
 
     def select(self, i, notify=True):
         self.index = i
@@ -115,63 +258,157 @@ class Segmented(tk.Canvas):
         if notify and self.command:
             self.command(i)
 
-    def _draw(self):
-        self.delete("all")
-        rounded_rect(self, 1, 1, self.w - 1, self.h - 1, 12, fill=CARD, outline=BORDER)
-        seg = self.w / len(self.items)
-        x0 = self.index * seg + 4
-        rounded_rect(self, x0, 4, x0 + seg - 8, self.h - 4, 9, fill=CARD_HI, outline=ACCENT)
-        for i, name in enumerate(self.items):
-            self.create_text(seg * i + seg / 2, self.h / 2, text=name,
-                             fill=TEXT if i == self.index else MUTED,
-                             font=font(14, "bold" if i == self.index else "normal"))
+    def set_dot(self, i, color=None):
+        if color is None:
+            self.dots.pop(i, None)
+        else:
+            self.dots[i] = color
+        self._draw()
 
-
-class Toggle(tk.Frame):
-    """勾選框：方框 + 文字，點整行都可以切換。"""
-
-    def __init__(self, master, text, variable, bg=CARD):
-        super().__init__(master, bg=bg, cursor="hand2")
-        self.var = variable
-        self.box = tk.Canvas(self, width=20, height=20, bg=bg, highlightthickness=0)
-        self.box.pack(side="left")
-        self.label = tk.Label(self, text=text, bg=bg, fg=MUTED, font=font(13))
-        self.label.pack(side="left", padx=(8, 0))
-        for w in (self, self.box, self.label):
-            w.bind("<ButtonRelease-1>", lambda e: self.var.set(not self.var.get()))
-        self.var.trace_add("write", lambda *_: self._draw())
+    def set_badge_color(self, i, color=None):
+        if color is None:
+            self.badge_colors.pop(i, None)
+        else:
+            self.badge_colors[i] = color
         self._draw()
 
     def _draw(self):
-        self.box.delete("all")
+        self.delete("all")
+        w, h = max(40, self.w), max(24, self.h)
+        rounded_rect(self, 1, 1, w - 1, h - 1, 12,
+                     fill=self.track, outline=BORDER, width=1.2)
+        n = max(1, len(self.items))
+        seg = w / n
+        if self.hover_idx is not None and self.hover_idx != self.index:
+            hx0 = self.hover_idx * seg + 4
+            rounded_rect(self, hx0, 4, hx0 + seg - 8, h - 4, 8,
+                         fill=mix(self.track, self.pill, 0.55), outline="")
+        active_col = self.badge_colors.get(self.index, ACCENT)
+        x0 = self.index * seg + 4
+        rounded_rect(self, x0, 4, x0 + seg - 8, h - 4, 8,
+                     fill=self.pill, outline=mix(BORDER, active_col, 0.72), width=1.2)
+        for i, name in enumerate(self.items):
+            cx = seg * i + seg / 2
+            dot = self.dots.get(i)
+            tx = cx + (5 if dot else 0)
+            self.create_text(tx, h / 2, text=name,
+                             fill=TEXT if i == self.index else (
+                                 TEXT if i == self.hover_idx else MUTED),
+                             font=font(self.text_size, "bold" if i == self.index else "normal"))
+            if dot:
+                # 在字左邊畫一個小巧的執行中圓點
+                approx_half = len(name) * self.text_size * 0.48
+                dx = max(seg * i + 12, tx - approx_half - 7)
+                self.create_oval(dx - 3, h / 2 - 3, dx + 3, h / 2 + 3,
+                                 fill=dot, outline="")
+
+
+class SwitchRow(tk.Frame):
+    """整列可點擊的現代滑動開關列，支援副標題、Hover 微亮與停用鎖定。"""
+
+    def __init__(self, master, text, variable, *, bg=CARD_HI, hint=None, pady=5):
+        super().__init__(master, bg=bg, padx=10, pady=pady, cursor="hand2")
+        self.var = variable
+        self._bg = bg
+        self._enabled = True
+        self._hover = False
+
+        left = tk.Frame(self, bg=bg)
+        left.pack(side="left", fill="x", expand=True)
+        self.label = tk.Label(left, text=text, bg=bg, fg=TEXT,
+                              font=font(13), anchor="w", justify="left")
+        self.label.pack(anchor="w", fill="x")
+        self.hint_lbl = None
+        if hint:
+            self.hint_lbl = tk.Label(left, text=hint, bg=bg, fg=FAINT,
+                                     font=font(11), anchor="w", justify="left")
+            self.hint_lbl.pack(anchor="w", fill="x", pady=(1, 0))
+
+        self.sw = tk.Canvas(self, width=40, height=22, bg=bg,
+                            highlightthickness=0, bd=0)
+        self.sw.pack(side="right", padx=(10, 0))
+
+        self._parts = [self, left, self.label, self.sw]
+        if self.hint_lbl:
+            self._parts.append(self.hint_lbl)
+        for w in self._parts:
+            w.bind("<ButtonRelease-1>", self._toggle)
+            w.bind("<Enter>", lambda e: self._set_hover(True))
+            w.bind("<Leave>", lambda e: self._set_hover(False))
+        self.var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _toggle(self, _):
+        if self._enabled:
+            self.var.set(not self.var.get())
+
+    def _set_hover(self, v):
+        self._hover = v
+        bg = mix(self._bg, CARD_HOVER, 0.55) if (v and self._enabled) else self._bg
+        for w in self._parts:
+            w.configure(bg=bg)
+
+    def set_enabled(self, v):
+        self._enabled = bool(v)
+        self.configure(cursor="hand2" if self._enabled else "arrow")
+        if not self._enabled:
+            self._set_hover(False)
+        self._draw()
+
+    def _draw(self):
         on = bool(self.var.get())
-        rounded_rect(self.box, 2, 2, 18, 18, 5, fill=ACCENT if on else CARD_HI,
-                     outline=ACCENT if on else BORDER, width=1.5)
-        if on:
-            self.box.create_line(6, 10, 9, 13, 14, 7, fill="#0b1015", width=2.2,
-                                 capstyle="round", joinstyle="round")
+        self.label.configure(
+            fg=(TEXT if on else MUTED) if self._enabled else FAINT)
+        if self.hint_lbl:
+            self.hint_lbl.configure(fg=MUTED if (self._enabled and on) else FAINT)
+        cv = self.sw
+        cv.delete("all")
+        if not self._enabled:
+            track_fill = mix(self._bg, BORDER, 0.45)
+            track_line = BORDER
+            knob_fill = FAINT
+        elif on:
+            track_fill = ACCENT
+            track_line = ACCENT
+            knob_fill = "#081014"
+        else:
+            track_fill = CARD
+            track_line = BORDER_HI
+            knob_fill = MUTED
+        rounded_rect(cv, 1, 1, 39, 21, 10, fill=track_fill,
+                     outline=track_line, width=1.2)
+        kx = 28 if on else 12
+        cv.create_oval(kx - 7, 4, kx + 7, 18, fill=knob_fill, outline="")
 
 
-def card(master, padx=20, pady=18):
-    """一張卡片：深一點的底、細邊框。回傳裡面放東西的 Frame。"""
-    outer = tk.Frame(master, bg=BORDER, padx=1, pady=1)
-    inner = tk.Frame(outer, bg=CARD, padx=padx, pady=pady)
-    inner.pack(fill="both", expand=True)
-    return outer, inner
+# 保留舊名稱相容
+Toggle = SwitchRow
 
 
-def entry(master, var, width=14):
-    """深色輸入框，有焦點時框線變海水綠。"""
-    return tk.Entry(master, textvariable=var, width=width, font=font(14),
-                    bg=CARD_HI, fg=TEXT, insertbackground=TEXT, relief="flat",
+class Badge(tk.Label):
+    """圓潤的狀態／資訊標籤。"""
+
+    def __init__(self, master, text, color=BLUE, *, bg=CARD, size=11):
+        super().__init__(
+            master, text=text,
+            bg=mix(bg, color, 0.16), fg=mix(color, "#ffffff", 0.15),
+            font=font(size, "bold"), padx=9, pady=2,
+        )
+
+
+def entry(master, var, width=14, *, bg=CARD_HI):
+    """深色輸入框，有焦點時框線變海水青綠。"""
+    return tk.Entry(master, textvariable=var, width=width, font=font(13),
+                    bg=bg, fg=TEXT, insertbackground=TEXT, relief="flat",
                     highlightthickness=1, highlightbackground=BORDER,
-                    highlightcolor=ACCENT, bd=6)
+                    highlightcolor=ACCENT, bd=6,
+                    disabledbackground=CARD, disabledforeground=FAINT)
 
 
-def link(master, text, command, bg=BG):
+def link(master, text, command, bg=BG, fg=MUTED, hover_fg=TEXT, size=12):
     """文字連結樣式的小按鈕，滑過變亮。"""
-    lbl = tk.Label(master, text=text, bg=bg, fg=MUTED, font=font(12), cursor="hand2")
-    lbl.bind("<Enter>", lambda e: lbl.configure(fg=TEXT))
-    lbl.bind("<Leave>", lambda e: lbl.configure(fg=MUTED))
+    lbl = tk.Label(master, text=text, bg=bg, fg=fg, font=font(size), cursor="hand2")
+    lbl.bind("<Enter>", lambda e: lbl.configure(fg=hover_fg))
+    lbl.bind("<Leave>", lambda e: lbl.configure(fg=fg))
     lbl.bind("<ButtonRelease-1>", lambda e: command())
     return lbl

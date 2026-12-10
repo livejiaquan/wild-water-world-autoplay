@@ -13,24 +13,26 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import records                     # noqa: E402
-from mascot import MascotLane     # noqa: E402
+from mascot import MascotLane      # noqa: E402
 from runner import ROOT, TASKS, WATERBOT, Runner   # noqa: E402
-from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, CARD, CARD_HI, FAINT,   # noqa: E402
-                     GREEN, MONO, MUTED, RED, TEXT, RoundButton, Segmented,
-                     Toggle, card, entry, font, link, mix, rounded_rect)
+from widgets import (ACCENT, AMBER, BG, BLUE, BORDER, BORDER_HI, CARD, CARD_HI,   # noqa: E402
+                     FAINT, GREEN, LOG_BG, MONO, MUTED, RED, TEXT,
+                     Badge, RoundButton, Segmented, SwitchRow, card, entry,
+                     font, link, mix, rounded_rect)
 
 sys.path.insert(0, WATERBOT)
 import alerts                      # noqa: E402
+
 CLEARS = os.path.join(ROOT, "通關紀錄.txt")
 WS_RECORD = os.path.join(ROOT, "工坊紀錄.txt")
 OUT = os.path.join(WATERBOT, "out")
-# 介面的開關記在這裡（out/ 不會被更新蓋掉）。關掉在線獎勵後，下次開介面還是關的。
 SETTINGS = os.path.join(OUT, "gui_settings.json")
 
 
@@ -50,26 +52,28 @@ def save_settings(data):
     except OSError:
         pass
 
+
 # 視窗標題絕對不能含遊戲名稱（水世界、Water World…）：刷關程式是用名稱找遊戲視窗的，
 # 標題有這些字，它會把這個介面當成遊戲來點。實際發生過。
-WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較小的）
-LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
+WIN_W = 640
 WINDOW_TITLE = "刷關・城戰・工坊 控制台"
 
 TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊",
               "check": "檢查環境", "update": "更新程式"}
 MODES = ("stage", "siege", "workshop", "records", "notify")
-PAGES = ("records", "notify")      # 只是看或設定的分頁，沒有東西可以「開始」
-# 工坊的四種跑法：(runner 用的代號, 按鈕上的字, 選到時下面的說明)
+PAGES = ("records", "notify")
+# 工坊的四種跑法：(代號, 按鈕文字, 標籤文字, 標籤色, 說明)
 WS_MODES = (
-    ("look", "只看不點", "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。"
-                         "第一次用、或換了視窗大小時先跑這個。"),
-    ("dry", "試跑", "會點棋子和訂單來認東西，說它下一步想做什麼就停。不合成、不生產、不交單。"),
-    ("run", "正式跑", "交單、合成、生產，一直跑到體力用完。體力用完和回滿都會通知。"),
-    ("nogen", "不生產", "只合成和交單，不點生產器，不花體力。只想整理棋盤的時候用。"),
+    ("look", "只看不點", "唯讀自檢", BLUE,
+     "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。第一次用或換視窗大小時先跑這個。"),
+    ("dry", "試跑", "模擬不動棋盤", ACCENT,
+     "會點棋子和訂單來認東西，說出下一步想做什麼就停。不合成、不生產、不交單。"),
+    ("run", "正式跑", "實際消耗體力", GREEN,
+     "交單、合成、生產，一直跑到體力用完。體力用完與回滿都會通知。"),
+    ("nogen", "不生產", "不花體力整理", AMBER,
+     "只合成和交單，不點生產器、不花體力。只想整理棋盤的時候用。"),
 )
 WS_LOOK_PNG = os.path.join(OUT, "workshop", "look.png")
-# 工坊輸出裡要另外釘在紀錄上方的幾行：(這行裡有的字, 釘在哪一格)
 WS_PINS = (("目前的目標：", "goal"), ("現在做不出來的單", "stuck"), ("這次花了", "sum"))
 MAX_LOG_LINES = 3000
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
@@ -91,56 +95,107 @@ def find_game():
     return False, "沒看到遊戲視窗，請先打開遊戲（不要縮到最小）"
 
 
+def _bind_wrap(label, container, pad=36):
+    """隨容器寬度自動調整文字換行寬度，避免小視窗溢位或大視窗太窄。"""
+    def _update(e):
+        w = max(220, e.width - pad)
+        if int(label.cget("wraplength") or 0) != w:
+            label.configure(wraplength=w)
+    container.bind("<Configure>", _update, add="+")
+
+
 class Pill(tk.Canvas):
-    """狀態膠囊：圓點 + 文字，底色是狀態色的淡色版。"""
+    """狀態膠囊：支援運行中的柔和呼吸燈號。"""
 
     def __init__(self, master, bg=BG):
-        super().__init__(master, width=150, height=34, bg=bg, highlightthickness=0)
+        super().__init__(master, width=136, height=32, bg=bg, highlightthickness=0, bd=0)
+        self._text = "待命"
+        self._color = FAINT
+        self._pulse = False
+        self._phase = False
+        self._timer = None
         self.set("待命", FAINT)
 
-    def set(self, text, color):
+    def set(self, text, color, pulse=False):
+        self._text, self._color, self._pulse = text, color, pulse
+        if self._timer is not None:
+            try:
+                self.after_cancel(self._timer)
+            except tk.TclError:
+                pass
+            self._timer = None
+        self._phase = False
+        self._draw()
+        if pulse:
+            self._tick()
+
+    def _tick(self):
+        if not self._pulse:
+            return
+        self._phase = not self._phase
+        self._draw()
+        self._timer = self.after(650, self._tick)
+
+    def _draw(self):
         self.delete("all")
-        w = 150
-        rounded_rect(self, 1, 1, w - 1, 33, 16, fill=mix(BG, color, 0.16),
-                     outline=mix(BG, color, 0.45))
-        self.create_oval(16, 12, 26, 22, fill=color, outline="")
-        self.create_text(36, 17, text=text, anchor="w", fill=TEXT, font=font(13, "bold"))
+        w, h = 136, 32
+        c = self._color
+        rounded_rect(self, 1, 1, w - 1, h - 1, 15,
+                     fill=mix(BG, c, 0.14), outline=mix(BG, c, 0.45), width=1.2)
+        dot_c = mix(BG, c, 0.45) if (self._pulse and self._phase) else c
+        if self._pulse and not self._phase:
+            self.create_oval(11, 9, 25, 23, fill=mix(BG, c, 0.28), outline="")
+        self.create_oval(14, 12, 22, 20, fill=dot_c, outline="")
+        self.create_text(31, 16, text=self._text, anchor="w",
+                         fill=TEXT, font=font(12, "bold"))
 
 
 class App:
     def __init__(self, root):
         self.root = root
         self.run = Runner()
-        self.started_at = None            # 這次按「開始」的時間，算「這次執行」用
+        self.started_at = None
         self.clears_mtime = None
-        self.rec_view = "stage"           # 紀錄分頁現在看的是刷關還是工坊
-        self.collapsed = False            # 上面的設定卡片收起來了（把空間讓給執行紀錄）
+        self.rec_view = "stage"
+        self.collapsed = False
         self.mode = "stage"
         self.ws_mode = self.ws_running = "look"
+        self._last_hud = ""
+        self._auto_scroll = True
+
+        settings = load_settings()
+        self.mascot_on = settings.get("mascot_enabled", True)
 
         root.title(WINDOW_TITLE)
         root.configure(bg=BG)
         # 佔螢幕右半邊、上下拉滿：遊戲放左半邊，介面才不會蓋住遊戲的按鈕
-        # （被蓋住的按鈕截圖看得到、卻點不到）。
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         w, h = min(WIN_W, sw // 2), min(900, sh - 100)
         root.geometry(f"{w}x{h}+{sw - w}+30")
-        root.minsize(520, 600)
+        root.minsize(500, 580)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
-        # 不管視窗是怎麼關掉的（包括程式出錯），背景的程式都要跟著收工
         atexit.register(lambda: self.run.stop(wait=True))
-        self._style_table()
+        self._style_widgets()
 
-        self.page = tk.Frame(root, bg=BG, padx=22, pady=14)
+        self.page = tk.Frame(root, bg=BG, padx=16, pady=10)
         self.page.pack(fill="both", expand=True)
+
         self._build_header()
-        self._build_footer()      # 先固定在最下面，視窗縮小時才不會被擠掉
-        # 上：模式卡片和按鈕（固定高度）；下：執行紀錄（拿剩下的空間）
+        self._build_footer()
+
+        # 鯊鯊與蕉蕉專屬舞台：緊貼在下方卡片的上緣框線，任何視窗寬度都看得到
+        self.mascot = MascotLane(self.page, bg=BG, scale=0.84)
+        self.mascot.pack(fill="x", pady=(4, 0))
+        self.mascot.set_enabled(self.mascot_on)
+
+        # 上：模式設定卡片（或執行中精簡摘要）+ 控制按鈕；下：執行紀錄
         self.left = tk.Frame(self.page, bg=BG)
         self.left.pack(side="top", fill="x")
         self.right = tk.Frame(self.page, bg=BG)
-        self.right.pack(side="top", fill="both", expand=True, pady=(14, 0))
+        self.right.pack(side="top", fill="both", expand=True, pady=(10, 0))
+
         self._build_controls()
+        self._build_compact_bar()
         self._build_mode_card()
         self._build_log()
 
@@ -150,247 +205,504 @@ class App:
         self.refresh_records()
         self.tick()
 
-        # 鯊鯊和蕉蕉：哪裡有空位就站哪裡。視窗夠寬時在右上角（狀態膠囊下面、
-        # 分頁列右邊，踩著下面卡片的上框）；太窄就改到「執行紀錄」標題列中間，
-        # 踩著標題和紀錄之間的分隔線。兩個都放不下就不出來
-        self.mascot_top = MascotLane(self.page)
-        self.mascot_log = MascotLane(self.log_head, bg=CARD, scale=0.74)
-        for w in (self.page, self.left, self.seg, self.log_head, self.link_fold):
-            w.bind("<Configure>", lambda e: self.root.after_idle(self._place_mascot), add="+")
+        # 空白鍵快速暫停／繼續（游標在輸入框內時不觸發）
+        root.bind("<space>", self._on_space_key)
 
-    def _place_mascot(self):
-        x0 = self.seg.winfo_x() + self.seg.winfo_width() + 8
-        x1 = self.left.winfo_x() + self.left.winfo_width()
-        y0 = self.pill.master.winfo_y() + self.pill.winfo_y() + self.pill.winfo_height() + 2
-        y1 = self.left.winfo_y()
-        if x1 - x0 >= 100 and y1 - y0 >= 50:
-            self.mascot_log.place_forget()
-            self.mascot_top.place(x=x0, y=y0, width=x1 - x0, height=y1 - y0)
-            return
-        self.mascot_top.place_forget()
-        # 標題列有 padding，畫布要蓋到上下邊才能踩在分隔線上。
-        # place 的座標會自動加上 padding，所以要先扣回來
-        px, py = int(self.log_head["padx"]), int(self.log_head["pady"])
-        lx0 = self.log_title.winfo_x() + self.log_title.winfo_width() + 16
-        lx1 = self.link_fold.winfo_x() - 16
-        if lx1 - lx0 >= 100:
-            self.mascot_log.place(x=lx0 - px, y=-py, width=lx1 - lx0,
-                                  height=self.log_head.winfo_height())
-        else:
-            self.mascot_log.place_forget()
-
-    # ---- 版面 -----------------------------------------------------
-    def _style_table(self):
+    # ---- 樣式與版面 -------------------------------------------------
+    def _style_widgets(self):
         st = ttk.Style()
-        st.theme_use("clam")      # aqua 主題不讓表格換顏色
+        st.theme_use("clam")
         st.configure("Rec.Treeview", background=CARD, fieldbackground=CARD,
-                     foreground=TEXT, rowheight=30, borderwidth=0, font=font(13),
+                     foreground=TEXT, rowheight=29, borderwidth=0, font=font(12),
                      bordercolor=CARD, lightcolor=CARD, darkcolor=CARD)
-        st.layout("Rec.Treeview", [("Rec.Treeview.treearea", {"sticky": "nswe"})])  # 拿掉外框
+        st.layout("Rec.Treeview", [("Rec.Treeview.treearea", {"sticky": "nswe"})])
         st.configure("Rec.Treeview.Heading", background=CARD_HI, foreground=MUTED,
-                     relief="flat", borderwidth=0, font=font(12, "bold"))
+                     relief="flat", borderwidth=0, font=font(11, "bold"), padding=(0, 5))
         st.map("Rec.Treeview", background=[("selected", mix(CARD, ACCENT, 0.25))])
         st.map("Rec.Treeview.Heading", background=[("active", CARD_HI)])
-        # 不放捲軸（Tk 的捲軸在深色底上很突兀），用滑鼠滾輪／觸控板捲動
+
+        st.configure("Dark.Vertical.TScrollbar", background=CARD_HI, troughcolor=LOG_BG,
+                     bordercolor=LOG_BG, lightcolor=CARD_HI, darkcolor=CARD_HI,
+                     arrowcolor=MUTED, gripcount=0, width=9)
+        st.map("Dark.Vertical.TScrollbar", background=[("active", BORDER_HI)])
 
     def _build_header(self):
         top = tk.Frame(self.page, bg=BG)
         top.pack(fill="x")
-        left = tk.Frame(top, bg=BG)
-        left.pack(side="left")
-        # 不再放大標題（視窗標題列已經有了）：她的筆電視窗只有 500×600 左右，
-        # 大標題會把右邊的狀態擠出去，也佔掉執行紀錄的高度
-        self.game_label = tk.Label(left, text="", bg=BG, fg=MUTED, font=font(13))
-        self.game_label.pack(anchor="w", pady=(8, 0))
-        self.pill = Pill(top)
-        self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄", "通知"], self.select_mode,
-                             width=LEFT_W, height=40)
-        self.seg.pack(anchor="w", pady=(12, 12))
+        left = tk.Frame(top, bg=BG)
+        left.pack(side="left", fill="x", expand=True)
+        status_row = tk.Frame(left, bg=BG)
+        status_row.pack(anchor="w", pady=(2, 0))
+        self.game_dot = tk.Label(status_row, text="○", bg=BG, fg=MUTED, font=font(12, "bold"))
+        self.game_dot.pack(side="left")
+        self.game_label = tk.Label(status_row, text="檢查遊戲視窗中…", bg=BG, fg=MUTED,
+                                   font=font(13))
+        self.game_label.pack(side="left", padx=(6, 6))
+        link(status_row, "↻", self.show_game, bg=BG, fg=FAINT, hover_fg=ACCENT,
+             size=13).pack(side="left")
+
+        self.pill = Pill(top)
+        self.pill.pack(side="right", anchor="n")
+
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄", "通知"],
+                             self.select_mode, width=440, height=38, bg=BG)
+        self.seg.pack(fill="x", pady=(8, 0))
+
+    def _build_compact_bar(self):
+        """收起設定時顯示精簡摘要條，讓彩蛋依然站在卡片上框，且隨時看得見目前執行模式。"""
+        outer, inner = card(self.left, padx=14, pady=9, fill=CARD_HI, border=BORDER_HI, radius=12)
+        self.compact_outer = outer
+        self.compact_badge = Badge(inner, "待命", ACCENT, bg=CARD_HI, size=11)
+        self.compact_badge.pack(side="left")
+        self.compact_text = tk.Label(inner, text="", bg=CARD_HI, fg=TEXT,
+                                     font=font(12), anchor="w")
+        self.compact_text.pack(side="left", fill="x", expand=True, padx=(10, 8))
+        link(inner, "展開設定", self.toggle_fold, bg=CARD_HI, fg=ACCENT,
+             hover_fg=TEXT, size=12).pack(side="right")
 
     def _build_mode_card(self):
-        outer, self.mode_card = card(self.left, padx=20, pady=16)
+        outer, self.mode_card = card(self.left, padx=16, pady=12, radius=14)
         outer.pack(side="top", fill="x")
         self.mode_outer = outer
         self.mode_frames = {}
 
-        # 刷關 ---------------------------------------------------------
+        self._build_stage_tab()
+        self._build_siege_tab()
+        self._build_workshop_tab()
+        self._build_notify_page()
+        self._build_records_tab()
+
+    def _build_stage_tab(self):
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["stage"] = f
-        tk.Label(f, text="自動刷關", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
-        tk.Label(f, text="一直刷下去，直到你按結束。看不懂的畫面一律不點，會停下來等你。",
-                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
-                 justify="left").pack(anchor="w", pady=(4, 14))
-        flow = tk.Frame(f, bg=CARD)
-        flow.pack(anchor="w")
-        for i, step in enumerate(("開戰", "跳過", "下一關／再戰一次")):
-            if i:
-                tk.Label(flow, text="→", bg=CARD, fg=FAINT, font=font(14)).pack(side="left", padx=8)
-            tk.Label(flow, text=step, bg=CARD_HI, fg=TEXT, font=font(13),
-                     padx=12, pady=5).pack(side="left")
-        # 全自動：遊戲沒開就幫忙開、活動彈窗點旁邊關掉。記住上次的選擇
-        self.stage_auto = tk.BooleanVar(value=load_settings().get("stage_auto", True))
-        self.stage_auto.trace_add("write", lambda *_: save_settings(
-            dict(load_settings(), stage_auto=bool(self.stage_auto.get()))))
-        Toggle(f, "全自動：幫我打開遊戲、關掉活動彈窗", self.stage_auto).pack(anchor="w", pady=(18, 0))
-        self.stage_dry = tk.BooleanVar()
-        Toggle(f, "乾跑：只說要點哪裡，不真的點（測試用）", self.stage_dry).pack(anchor="w", pady=(6, 0))
 
-        # 城戰 ---------------------------------------------------------
-        f = tk.Frame(self.mode_card, bg=CARD)
-        self.mode_frames["siege"] = f
         head = tk.Frame(f, bg=CARD)
         head.pack(fill="x")
-        tk.Label(head, text="城戰自動派兵", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
-        tk.Label(head, text="台灣時間 19:00–20:00", bg=mix(CARD, BLUE, 0.18), fg=BLUE,
-                 font=font(12), padx=10, pady=2).pack(side="left", padx=12)
-        tk.Label(f, text="只派耐久滿的艦隊；受損的按維修等它修好，不加速、不花鑽石。",
-                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
-                 justify="left").pack(anchor="w", pady=(4, 8))
-        steps = tk.Frame(f, bg=CARD)
-        steps.pack(anchor="w")
-        for i, s in enumerate(("點左邊清單上的目標", "按「前往」", "確認城市停在畫面正中央，再按開始"), 1):
-            row = tk.Frame(steps, bg=CARD)
-            row.pack(anchor="w", pady=1)
-            c = tk.Canvas(row, width=24, height=24, bg=CARD, highlightthickness=0)
-            c.create_oval(2, 2, 22, 22, fill=mix(CARD, ACCENT, 0.25), outline="")
-            c.create_text(12, 12, text=str(i), fill=ACCENT, font=font(11, "bold"))
-            c.pack(side="left")
-            tk.Label(row, text=s, bg=CARD, fg=TEXT, font=font(13)).pack(side="left", padx=(10, 0))
+        tk.Label(head, text="自動刷關", bg=CARD, fg=TEXT, font=font(16, "bold")).pack(side="left")
+        Badge(head, "辨識安全模式", ACCENT, bg=CARD).pack(side="left", padx=10)
+
+        desc = tk.Label(f, text="一直刷下去，直到你按結束。看不懂的畫面一律不點，會停下來等你。",
+                        bg=CARD, fg=MUTED, font=font(12), justify="left", anchor="w")
+        desc.pack(anchor="w", fill="x", pady=(3, 8))
+        _bind_wrap(desc, f)
+
+        flow = tk.Frame(f, bg=CARD)
+        flow.pack(anchor="w", pady=(0, 8))
+        for i, step in enumerate(("開戰", "跳過", "下一關／再戰一次")):
+            if i:
+                tk.Label(flow, text="›", bg=CARD, fg=FAINT, font=font(13, "bold")).pack(side="left", padx=6)
+            tk.Label(flow, text=step, bg=CARD_HI, fg=TEXT, font=font(12),
+                     padx=9, pady=3).pack(side="left")
+
+        box_outer, box = card(f, padx=6, pady=3, bg=CARD, fill=CARD_HI, border=BORDER, radius=10)
+        box_outer.pack(fill="x")
+        self.stage_auto = tk.BooleanVar(value=load_settings().get("stage_auto", True))
+        self.stage_auto.trace_add("write", lambda *_: self._on_stage_opt())
+        SwitchRow(box, "全自動：沒開會幫忙打開遊戲、關掉活動彈窗", self.stage_auto, pady=4).pack(fill="x")
+        tk.Frame(box, bg=BORDER, height=1).pack(fill="x", padx=10)
+        self.stage_dry = tk.BooleanVar()
+        self.stage_dry.trace_add("write", lambda *_: self._on_stage_opt())
+        SwitchRow(box, "乾跑測試：只說要點哪裡，不真的點", self.stage_dry, pady=4).pack(fill="x")
+
+    def _build_siege_tab(self):
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["siege"] = f
+
+        head = tk.Frame(f, bg=CARD)
+        head.pack(fill="x")
+        tk.Label(head, text="城戰自動派兵", bg=CARD, fg=TEXT, font=font(16, "bold")).pack(side="left")
+        Badge(head, "台灣時間 19:00–20:00", BLUE, bg=CARD).pack(side="left", padx=10)
+
+        desc = tk.Label(f, text="只派耐久滿的艦隊；受損的按維修等它修好，不加速、不花鑽石。",
+                        bg=CARD, fg=MUTED, font=font(12), justify="left", anchor="w")
+        desc.pack(anchor="w", fill="x", pady=(3, 6))
+        _bind_wrap(desc, f)
+
+        steps_outer, steps = card(f, padx=10, pady=5, bg=CARD, fill=CARD_HI, border=BORDER, radius=10)
+        steps_outer.pack(fill="x", pady=(0, 7))
+        step_row = tk.Frame(steps, bg=CARD_HI)
+        step_row.pack(anchor="w")
+        for i, s in enumerate(("1. 點目標", "2. 按前往", "3. 城市置中再開始")):
+            if i:
+                tk.Label(step_row, text="›", bg=CARD_HI, fg=FAINT, font=font(12, "bold")).pack(
+                    side="left", padx=6)
+            tk.Label(step_row, text=s, bg=CARD_HI, fg=TEXT, font=font(11)).pack(side="left")
+
         form = tk.Frame(f, bg=CARD)
-        form.pack(anchor="w", pady=(10, 0))
-        tk.Label(form, text="目標名稱（選填）", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=0, sticky="w")
-        tk.Label(form, text="收工時間", bg=CARD, fg=MUTED, font=font(12)).grid(row=0, column=1, sticky="w", padx=(18, 0))
+        form.pack(fill="x", pady=(0, 6))
+        form.columnconfigure(0, weight=3)
+        form.columnconfigure(1, weight=2)
+
+        tk.Label(form, text="目標名稱（選填）", bg=CARD, fg=MUTED, font=font(11)).grid(
+            row=0, column=0, sticky="w")
+        tk.Label(form, text="收工時間 (HH:MM)", bg=CARD, fg=MUTED, font=font(11)).grid(
+            row=0, column=1, sticky="w", padx=(10, 0))
+
         self.target = tk.StringVar()
         self.until = tk.StringVar(value="20:00")
-        entry(form, self.target, 16).grid(row=1, column=0, sticky="w", pady=(4, 0))
-        entry(form, self.until, 7).grid(row=1, column=1, sticky="w", padx=(18, 0), pady=(4, 0))
-        # 在線獎勵開關：出問題時關掉它，派兵完全不受影響（就是原本的城戰）
+        self.target_entry = entry(form, self.target, 16)
+        self.target_entry.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.until_entry = entry(form, self.until, 8)
+        self.until_entry.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 0))
+
+        self.until_err = tk.Label(form, text="", bg=CARD, fg=AMBER, font=font(11))
+        self.until_err.grid(row=2, column=1, sticky="w", padx=(10, 0), pady=(2, 0))
+        self.until_err.grid_remove()
+        self.siege_dep_hint = tk.Label(form, text="", bg=CARD, fg=AMBER, font=font(11))
+        self.siege_dep_hint.grid(row=2, column=0, sticky="w", pady=(2, 0))
+        self.siege_dep_hint.grid_remove()
+
+        box_outer, box = card(f, padx=6, pady=3, bg=CARD, fill=CARD_HI, border=BORDER, radius=10)
+        box_outer.pack(fill="x")
+
         self.online_reward = tk.BooleanVar(value=load_settings().get("online_reward", True))
         self.online_reward.trace_add("write", lambda *_: save_settings(
             dict(load_settings(), online_reward=bool(self.online_reward.get()))))
-        Toggle(f, "順便領城戰在線獎勵（有問題就取消勾選，派兵照常）",
-               self.online_reward).pack(anchor="w", pady=(10, 0))
-        # 平常留在地圖：新做法出問題時關掉它，就回到原本「一直開著選擇艦隊」的城戰
+        self.sw_online_reward = SwitchRow(box, "順便領城戰在線獎勵", self.online_reward, pady=4)
+        self.sw_online_reward.pack(fill="x")
+
+        tk.Frame(box, bg=BORDER, height=1).pack(fill="x", padx=10)
         self.stay_on_map = tk.BooleanVar(value=load_settings().get("stay_on_map", True))
         self.stay_on_map.trace_add("write", lambda *_: save_settings(
             dict(load_settings(), stay_on_map=bool(self.stay_on_map.get()))))
-        Toggle(f, "平常留在地圖看戰況，有艦隊空閒才進去派",
-               self.stay_on_map).pack(anchor="w", pady=(6, 0))
-        # 只領獎勵：每次開介面都是關的，免得忘了關、城戰當天沒派兵
-        self.reward_only = tk.BooleanVar(value=False)
-        Toggle(f, "只領在線獎勵，不派兵（不點城市、不按進攻、不維修）",
-               self.reward_only).pack(anchor="w", pady=(6, 0))
-        self.siege_dry = tk.BooleanVar()
-        Toggle(f, "乾跑：只說要做什麼，不真的點（測試用）", self.siege_dry).pack(anchor="w", pady=(6, 0))
+        self.sw_stay_on_map = SwitchRow(box, "平常留在地圖，有空閒艦隊才進去派",
+                                        self.stay_on_map, pady=4)
+        self.sw_stay_on_map.pack(fill="x")
 
-        # 家園工坊 -----------------------------------------------------
+        tk.Frame(box, bg=BORDER, height=1).pack(fill="x", padx=10)
+        # 每次啟動預設關閉，避免忘記關掉導致當天沒派兵
+        self.reward_only = tk.BooleanVar(value=False)
+        self.sw_reward_only = SwitchRow(box, "只領在線獎勵，不派兵（不點城市／不維修）",
+                                        self.reward_only, pady=4)
+        self.sw_reward_only.pack(fill="x")
+
+        tk.Frame(box, bg=BORDER, height=1).pack(fill="x", padx=10)
+        self.siege_dry = tk.BooleanVar()
+        self.sw_siege_dry = SwitchRow(box, "乾跑測試（只說要做什麼，不真的點）",
+                                      self.siege_dry, pady=4)
+        self.sw_siege_dry.pack(fill="x")
+
+        self.until.trace_add("write", lambda *_: self._validate_siege_time())
+        self.reward_only.trace_add("write", lambda *_: self._sync_siege_deps())
+        self.siege_dry.trace_add("write", lambda *_: self._sync_start_label())
+        self._validate_siege_time()
+        self._sync_siege_deps()
+
+    def _build_workshop_tab(self):
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["workshop"] = f
+
         head = tk.Frame(f, bg=CARD)
         head.pack(fill="x")
-        tk.Label(head, text="家園工坊自動合成", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
-        tk.Label(head, text="測試版", bg=mix(CARD, AMBER, 0.18), fg=AMBER,
-                 font=font(12), padx=10, pady=2).pack(side="left", padx=12)
-        tk.Label(f, text="遊戲先停在家園工坊的棋盤，看得到上面的訂單和整個棋盤。"
-                         "不刪除、不賣、不花鑽石；要丟東西或卡住會停下來通知。",
-                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
-                 justify="left").pack(anchor="w", pady=(4, 12))
-        saved = load_settings().get("workshop_mode", "look")    # 沒跑過就先停在自檢
+        tk.Label(head, text="家園工坊自動合成", bg=CARD, fg=TEXT, font=font(16, "bold")).pack(side="left")
+        Badge(head, "測試版", AMBER, bg=CARD).pack(side="left", padx=10)
+
+        desc = tk.Label(
+            f,
+            text="遊戲先停在工坊棋盤，需看得到上方訂單與整個棋盤。不刪除、不賣、不花鑽石；卡住或需丟東西會停下通知。",
+            bg=CARD, fg=MUTED, font=font(12), justify="left", anchor="w",
+        )
+        desc.pack(anchor="w", fill="x", pady=(4, 10))
+        _bind_wrap(desc, f)
+
+        saved = load_settings().get("workshop_mode", "look")
         keys = [m[0] for m in WS_MODES]
         self.ws_seg = Segmented(f, [m[1] for m in WS_MODES], self.select_ws_mode,
-                                width=LEFT_W - 40, height=36, bg=CARD)
-        self.ws_seg.pack(anchor="w")
-        self.ws_note = tk.Label(f, text="", bg=CARD, fg=TEXT, font=font(13),
-                                wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
-        self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
+                                width=380, height=38, bg=CARD, track=BG, pill=CARD_HI, text_size=12)
+        for idx, (_, _, _, col, _) in enumerate(WS_MODES):
+            self.ws_seg.set_badge_color(idx, col)
+        self.ws_seg.pack(fill="x")
+
+        note_outer, note_inner = card(f, padx=12, pady=10, bg=CARD, fill=CARD_HI,
+                                      border=BORDER, radius=10)
+        note_outer.pack(fill="x", pady=(10, 0))
+        self.ws_note_card = note_outer
+        top_row = tk.Frame(note_inner, bg=CARD_HI)
+        top_row.pack(fill="x")
+        self.ws_badge = Badge(top_row, "", BLUE, bg=CARD_HI, size=11)
+        self.ws_badge.pack(side="left")
+        self.ws_note = tk.Label(note_inner, text="", bg=CARD_HI, fg=TEXT, font=font(12),
+                                justify="left", anchor="nw")
+        self.ws_note.pack(anchor="w", fill="x", pady=(6, 0))
+        _bind_wrap(self.ws_note, note_inner, pad=28)
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
 
-        self._build_notify_page()
-
-        # 通關紀錄 -----------------------------------------------------
+    def _build_records_tab(self):
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["records"] = f
+
         top = tk.Frame(f, bg=CARD)
-        top.pack(fill="x", pady=(0, 12))
+        top.pack(fill="x", pady=(0, 10))
         self.rec_seg = Segmented(top, ["刷關", "工坊"], self.select_rec_view,
-                                 width=180, height=32, bg=CARD)
+                                 width=180, height=32, bg=CARD, track=BG, pill=CARD_HI, text_size=12)
         self.rec_seg.pack(side="left")
-        link(top, "打開紀錄檔", lambda: self.open_path(
-            WS_RECORD if self.rec_view == "workshop" else CLEARS), bg=CARD).pack(side="right")
+        link(top, "打開紀錄檔 ↗", lambda: self.open_path(
+            WS_RECORD if self.rec_view == "workshop" else CLEARS),
+            bg=CARD, fg=ACCENT, hover_fg=TEXT).pack(side="right")
+
         self.rec_frames = {}
         self.stat_vars, self.table = self._build_records(
             "stage", f, records.summarize([]).keys(),
-            ("關卡", "通過時間", "花了多久", "試了幾次"), (64, 130, 96, 74))
+            ("關卡", "通過時間", "花了多久", "試了幾次"), (60, 126, 92, 72))
         self.ws_stat_vars, self.ws_table = self._build_records(
             "workshop", f, records.summarize_workshop([]).keys(),
-            ("時間", "花的體力", "交單", "家園幣", "每點體力"), (120, 80, 60, 70, 80))
+            ("時間", "花的體力", "交單", "家園幣", "每點體力"), (116, 76, 56, 68, 76))
         self.rec_frames["stage"].pack(fill="x")
 
+    def _build_records(self, key, master, names, cols, widths):
+        f = tk.Frame(master, bg=CARD)
+        self.rec_frames[key] = f
+        grid = tk.Frame(f, bg=CARD)
+        grid.pack(fill="x")
+        stat_vars = {}
+        for i, name in enumerate(names):
+            tile_outer, cell = card(grid, padx=10, pady=8, bg=CARD, fill=CARD_HI,
+                                    border=mix(BORDER, ACCENT, 0.35) if i == 0 else BORDER,
+                                    radius=10)
+            tile_outer.grid(row=i // 3, column=i % 3, sticky="nsew",
+                            padx=(0 if i % 3 == 0 else 6, 0),
+                            pady=(0 if i < 3 else 6, 0))
+            grid.columnconfigure(i % 3, weight=1)
+            v = tk.StringVar(value="—")
+            tk.Label(cell, textvariable=v, bg=CARD_HI,
+                     fg=ACCENT if i == 0 else TEXT, font=font(17, "bold")).pack(anchor="w")
+            tk.Label(cell, text=name, bg=CARD_HI, fg=MUTED, font=font(11)).pack(anchor="w")
+            stat_vars[name] = v
+
+        tbl_outer, tbl = card(f, padx=6, pady=6, bg=CARD, fill=CARD, border=BORDER, radius=10)
+        tbl_outer.pack(fill="x", pady=(10, 0))
+        table = ttk.Treeview(tbl, columns=cols, show="headings", height=4, style="Rec.Treeview")
+        for c, w in zip(cols, widths):
+            table.heading(c, text=c)
+            table.column(c, width=w, minwidth=46, anchor="center")
+        table.tag_configure("odd", background=CARD)
+        table.tag_configure("even", background=mix(CARD, CARD_HI, 0.55))
+        sb = ttk.Scrollbar(tbl, orient="vertical", command=table.yview,
+                           style="Dark.Vertical.TScrollbar")
+        table.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        table.pack(side="left", fill="x", expand=True)
+        return stat_vars, table
+
     def _build_notify_page(self):
-        """通知設定：送到哪裡（Mac／手機）、哪幾種事要通知、送一則測試。
-        存在 waterbot/out/notify.json，三種模式的程式每次要通知時都會重讀。"""
+        """通知設定：送到哪裡（Mac／手機）、哪幾種事要通知、送一則測試。"""
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["notify"] = f
         cfg = alerts.load()
-        tk.Label(f, text="卡住、出錯或收工時通知你。改了馬上生效。",
-                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
-                 justify="left").pack(anchor="w", pady=(0, 8))
+
+        tk.Label(f, text="通知推播", bg=CARD, fg=TEXT, font=font(16, "bold")).pack(anchor="w")
+        desc = tk.Label(f, text="卡住、出錯或收工時通知你，設定會自動儲存並立即生效。",
+                        bg=CARD, fg=MUTED, font=font(12), justify="left", anchor="w")
+        desc.pack(anchor="w", fill="x", pady=(4, 10))
+        _bind_wrap(desc, f)
 
         self.nf_mac = tk.BooleanVar(value=cfg["mac"])
         self.nf_phone = tk.BooleanVar(value=cfg["phone"])
         self.nf_topic = tk.StringVar(value=cfg["topic"])
         self.nf_events = {k: tk.BooleanVar(value=cfg["events"].get(k, True))
                           for k, _ in alerts.EVENTS}
-        Toggle(f, "Mac 右上角跳通知", self.nf_mac).pack(anchor="w")
-        Toggle(f, "手機也收到（用免費的 ntfy app）", self.nf_phone).pack(anchor="w", pady=(6, 0))
 
-        self.nf_box = tk.Frame(f, bg=CARD_HI, padx=12, pady=10)
-        row = tk.Frame(self.nf_box, bg=CARD_HI)
+        ch_outer, ch = card(f, padx=6, pady=3, bg=CARD, fill=CARD_HI, border=BORDER, radius=10)
+        ch_outer.pack(fill="x")
+        SwitchRow(ch, "Mac 系統通知（右上角跳推播）", self.nf_mac, pady=4).pack(fill="x")
+        tk.Frame(ch, bg=BORDER, height=1).pack(fill="x", padx=10)
+        SwitchRow(ch, "手機也收到（免費 ntfy app）", self.nf_phone, pady=4).pack(fill="x")
+
+        self.nf_box = tk.Frame(ch, bg=CARD, padx=10, pady=6)
+        row = tk.Frame(self.nf_box, bg=CARD)
         row.pack(fill="x")
-        tk.Label(row, text="頻道名稱", bg=CARD_HI, fg=MUTED, font=font(12)).pack(side="left")
-        entry(row, self.nf_topic, 17).pack(side="left", padx=(10, 0))
-        link(row, "複製", self.copy_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
-        link(row, "換一個", self.new_topic, bg=CARD_HI).pack(side="left", padx=(10, 0))
-        tk.Label(self.nf_box, text="手機裝 ntfy → 右上角＋ → 貼上頻道名稱 → Subscribe。"
-                                   "知道名稱的人都收得到，不要給別人。",
-                 bg=CARD_HI, fg=MUTED, font=font(12), wraplength=LEFT_W - 80,
-                 justify="left").pack(anchor="w", pady=(8, 0))
-        self.nf_box_after = tk.Frame(f, bg=CARD)    # 放在手機框下面的東西都掛這裡，框收起來才不會亂序
-        self.nf_box_after.pack(anchor="w", fill="x")
+        tk.Label(row, text="頻道名稱", bg=CARD, fg=MUTED, font=font(11)).pack(side="left")
+        entry(row, self.nf_topic, 16, bg=CARD_HI).pack(side="left", padx=(8, 0), fill="x", expand=True)
+        link(row, "複製", self.copy_topic, bg=CARD, fg=ACCENT).pack(side="left", padx=(10, 0))
+        link(row, "換一個", self.new_topic, bg=CARD).pack(side="left", padx=(10, 0))
+        nf_help = tk.Label(self.nf_box,
+                           text="手機裝 ntfy → 右上角＋ → 貼上頻道名稱 → Subscribe（勿分享給他人）",
+                           bg=CARD, fg=MUTED, font=font(11), justify="left", anchor="w")
+        nf_help.pack(anchor="w", fill="x", pady=(4, 0))
+        _bind_wrap(nf_help, self.nf_box, pad=24)
 
+        self.nf_box_after = tk.Frame(f, bg=CARD)
+        self.nf_box_after.pack(anchor="w", fill="x")
         g = self.nf_box_after
-        tk.Label(g, text="要通知哪些事", bg=CARD, fg=MUTED,
-                 font=font(12, "bold")).pack(anchor="w", pady=(10, 4))
-        box = tk.Frame(g, bg=CARD)                   # 兩欄，省高度
-        box.pack(anchor="w")
+        tk.Label(g, text="通知事件", bg=CARD, fg=MUTED,
+                 font=font(11, "bold")).pack(anchor="w", pady=(8, 4))
+
+        ev_outer, ev_box = card(g, padx=4, pady=3, bg=CARD, fill=CARD_HI, border=BORDER, radius=10)
+        ev_outer.pack(fill="x")
+        ev_box.columnconfigure(0, weight=1)
+        ev_box.columnconfigure(1, weight=1)
         for i, (k, text) in enumerate(alerts.EVENTS):
-            Toggle(box, text, self.nf_events[k]).grid(row=i // 2, column=i % 2, sticky="w",
-                                                      padx=(0, 18), pady=(0, 4))
+            SwitchRow(ev_box, text, self.nf_events[k], pady=4).grid(
+                row=i // 2, column=i % 2, sticky="ew", padx=(0 if i % 2 == 0 else 4, 0))
+
         row = tk.Frame(g, bg=CARD)
-        row.pack(anchor="w", fill="x", pady=(8, 0))
+        row.pack(anchor="w", fill="x", pady=(10, 0))
         self.nf_test = RoundButton(row, "送一則測試通知", self.test_notify, ACCENT,
-                                   width=170, height=36, size=13, style="outline")
+                                   width=164, height=36, radius=10, size=12, style="soft", bg=CARD)
         self.nf_test.pack(side="left")
         self.nf_result = tk.Label(row, text="", bg=CARD, fg=MUTED, font=font(12),
-                                  wraplength=LEFT_W - 240, justify="left")
-        self.nf_result.pack(side="left", padx=(12, 0))
+                                  justify="left", anchor="w")
+        self.nf_result.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        _bind_wrap(self.nf_result, row, pad=190)
 
         for v in (self.nf_mac, self.nf_phone, self.nf_topic, *self.nf_events.values()):
             v.trace_add("write", lambda *_: self.save_notify())
         self.show_phone_box()
 
+    def _build_controls(self):
+        bar = tk.Frame(self.left, bg=BG)
+        bar.pack(side="bottom", fill="x", pady=(10, 0))
+        bar.columnconfigure(0, weight=5)
+        bar.columnconfigure(1, weight=3)
+        bar.columnconfigure(2, weight=3)
+        self.ctrl_bar = bar
+        self.btn_start = RoundButton(bar, "▶  開始刷關", self.on_start, GREEN,
+                                     width=190, height=44, radius=12, size=15, bg=BG)
+        self.btn_pause = RoundButton(bar, "⏸ 暫停", self.on_pause, AMBER,
+                                     width=110, height=44, radius=12, size=14, style="soft", bg=BG)
+        self.btn_stop = RoundButton(bar, "■ 結束", self.on_stop, RED,
+                                    width=110, height=44, radius=12, size=14, style="outline", bg=BG)
+        self.btn_start.grid(row=0, column=0, sticky="ew")
+        self.btn_pause.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        self.btn_stop.grid(row=0, column=2, sticky="ew", padx=(8, 0))
+
+    def _build_log(self):
+        outer, inner = card(self.right, padx=0, pady=0, radius=14, fill=CARD, border=BORDER)
+        outer.pack(fill="both", expand=True)
+
+        head = tk.Frame(inner, bg=CARD, padx=14, pady=9)
+        head.pack(fill="x")
+        self.log_head = head
+        self.log_title = tk.Label(head, text="執行紀錄", bg=CARD, fg=TEXT, font=font(12, "bold"))
+        self.log_title.pack(side="left")
+
+        self.hud_lbl = tk.Label(head, text="", bg=CARD, fg=ACCENT, font=(MONO, 11))
+        self.hud_lbl.pack(side="left", padx=(10, 0))
+
+        link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
+        tk.Label(head, text="·", bg=CARD, fg=FAINT).pack(side="right", padx=6)
+        self.link_fold = link(head, "收起設定", self.toggle_fold, bg=CARD)
+        self.link_fold.pack(side="right")
+        tk.Label(head, text="·", bg=CARD, fg=FAINT).pack(side="right", padx=6)
+        self.link_copy_log = link(head, "複製", self.copy_log, bg=CARD)
+        self.link_copy_log.pack(side="right")
+
+        self.jump_btn = link(head, "↓ 最新", self.jump_to_bottom, bg=CARD,
+                             fg=ACCENT, hover_fg=TEXT, size=11)
+
+        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
+
+        # 工坊置頂摘要列：只在有內容時顯示
+        self.pin_bar = tk.Frame(inner, bg=mix(CARD, ACCENT, 0.08), padx=14, pady=6)
+        self.pins = {}
+        for key, color in (("goal", TEXT), ("stuck", AMBER), ("sum", ACCENT)):
+            self.pins[key] = tk.Label(self.pin_bar, text="", bg=self.pin_bar["bg"],
+                                      fg=color, font=font(12), justify="left", anchor="w")
+        self.pin_bar.bind("<Configure>", lambda e: [
+            l.configure(wraplength=max(200, e.width - 32)) for l in self.pins.values()])
+
+        body = tk.Frame(inner, bg=LOG_BG)
+        body.pack(fill="both", expand=True, padx=2, pady=(0, 4))
+        self.log_body = body
+
+        self.log = tk.Text(body, height=6, wrap="word", state="disabled",
+                           font=(MONO, 11), relief="flat", bd=0,
+                           background=LOG_BG, foreground="#c9d4df",
+                           insertbackground=TEXT, padx=12, pady=10,
+                           selectbackground=mix(CARD, ACCENT, 0.35),
+                           highlightthickness=0, spacing1=2, spacing3=1)
+        self.log.tag_configure("head", foreground=ACCENT, font=(MONO, 11, "bold"))
+        self.log.tag_configure("ok", foreground=GREEN)
+        self.log.tag_configure("warn", foreground=AMBER)
+        self.log.tag_configure("err", foreground=RED)
+
+        sb = ttk.Scrollbar(body, orient="vertical", command=self._on_log_scroll_cmd,
+                           style="Dark.Vertical.TScrollbar")
+        self.log.configure(yscrollcommand=lambda first, last: self._on_log_yview(sb, first, last))
+        sb.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+
+    def _build_footer(self):
+        bar = tk.Frame(self.page, bg=BG)
+        bar.pack(side="bottom", fill="x", pady=(10, 0))
+        self.link_check = link(bar, "檢查環境", self.on_check)
+        self.link_update = link(bar, "更新程式", self.on_update)
+        self.link_check.pack(side="left")
+        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="left", padx=7)
+        self.link_update.pack(side="left")
+        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="left", padx=7)
+        self.link_mascot = link(bar, "彩蛋：開" if self.mascot_on else "彩蛋：關",
+                                self.toggle_mascot, fg=FAINT, hover_fg=ACCENT)
+        self.link_mascot.pack(side="left")
+
+        link(bar, "紀錄資料夾", lambda: self.open_path(OUT)).pack(side="right")
+        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="right", padx=7)
+        link(bar, "通關紀錄檔", lambda: self.open_path(CLEARS)).pack(side="right")
+
+    # ---- 設定聯動與驗證 -------------------------------------------
+    def _on_stage_opt(self):
+        save_settings(dict(load_settings(), stage_auto=bool(self.stage_auto.get())))
+        self._sync_start_label()
+        self.show_game()
+
+    def _validate_siege_time(self):
+        val = self.until.get().strip()
+        ok = bool(TIME_RE.match(val))
+        if ok:
+            self.until_entry.configure(highlightbackground=BORDER, highlightcolor=ACCENT)
+            self.until_err.grid_remove()
+        else:
+            self.until_entry.configure(highlightbackground=AMBER, highlightcolor=AMBER)
+            self.until_err.configure(text="請寫成 HH:MM（例如 20:00）")
+            self.until_err.grid()
+        return ok
+
+    def _sync_siege_deps(self):
+        ro = bool(self.reward_only.get())
+        self.sw_online_reward.set_enabled(not ro)
+        self.sw_stay_on_map.set_enabled(not ro)
+        self.target_entry.configure(state="disabled" if ro else "normal")
+        if ro:
+            self.siege_dep_hint.configure(text="只領獎勵模式：派兵、地圖與目標名稱將略過")
+            self.siege_dep_hint.grid()
+        else:
+            self.siege_dep_hint.grid_remove()
+        self._sync_start_label()
+
+    def _sync_start_label(self):
+        what = TASK_NAMES.get(self.mode, "刷關")
+        suffix = ""
+        if self.mode == "stage" and self.stage_dry.get():
+            suffix = "（乾跑）"
+        elif self.mode == "siege":
+            if self.siege_dry.get():
+                suffix = "（乾跑）"
+            elif self.reward_only.get():
+                suffix = "（只領獎勵）"
+        elif self.mode == "workshop":
+            label = dict((m[0], m[1]) for m in WS_MODES).get(self.ws_mode, "")
+            if label:
+                suffix = f"（{label}）"
+        self.btn_start.set_text(f"▶  開始{what}{suffix}")
+
+    def toggle_mascot(self):
+        self.mascot_on = not self.mascot_on
+        self.mascot.set_enabled(self.mascot_on)
+        self.link_mascot.configure(text="彩蛋：開" if self.mascot_on else "彩蛋：關")
+        save_settings(dict(load_settings(), mascot_enabled=self.mascot_on))
+
+    # ---- 通知頁面邏輯 ---------------------------------------------
     def show_phone_box(self):
         if self.nf_phone.get():
-            self.nf_box.pack(anchor="w", fill="x", pady=(8, 0), before=self.nf_box_after)
+            self.nf_box.pack(anchor="w", fill="x", padx=8, pady=(2, 8))
         else:
             self.nf_box.pack_forget()
 
     def save_notify(self):
         if self.nf_phone.get() and not self.nf_topic.get().strip():
-            self.nf_topic.set(alerts.new_topic())     # 第一次打開手機通知：直接給一個猜不到的名稱
-            return                                    # set 會再觸發一次存檔
+            self.nf_topic.set(alerts.new_topic())
+            return
         self.show_phone_box()
         try:
             alerts.save({"mac": bool(self.nf_mac.get()), "phone": bool(self.nf_phone.get()),
@@ -402,7 +714,7 @@ class App:
     def copy_topic(self):
         self.root.clipboard_clear()
         self.root.clipboard_append(self.nf_topic.get().strip())
-        self.nf_result.configure(text="頻道名稱複製好了", fg=MUTED)
+        self.nf_result.configure(text="頻道名稱已複製", fg=ACCENT)
 
     def new_topic(self):
         if self.nf_topic.get().strip() and not messagebox.askokcancel(
@@ -417,7 +729,7 @@ class App:
         self.nf_test.set_enabled(False)
         self.nf_result.configure(text="送出中…", fg=MUTED)
 
-        def work():                      # 送手機要連網路，最多等 8 秒，不要卡住介面
+        def work():
             res = alerts.send("test", "測試通知", "收到這則，代表通知設定好了")
             self.root.after(0, lambda: self.test_done(res))
         threading.Thread(target=work, daemon=True).start()
@@ -431,115 +743,57 @@ class App:
         else:
             self.nf_result.configure(text=f"手機送不出去：{res}", fg=RED)
 
-    def _build_records(self, key, master, names, cols, widths):
-        """紀錄分頁的一份內容：上面六格數字、下面一張表。回傳（數字的變數, 表格）。"""
-        f = tk.Frame(master, bg=CARD)
-        self.rec_frames[key] = f
-        grid = tk.Frame(f, bg=CARD)
-        grid.pack(fill="x")
-        stat_vars = {}
-        for i, name in enumerate(names):
-            cell = tk.Frame(grid, bg=CARD_HI, padx=10, pady=8)
-            cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 8, 0),
-                      pady=(0 if i < 3 else 8, 0))
-            grid.columnconfigure(i % 3, weight=1)
-            v = tk.StringVar(value="—")
-            tk.Label(cell, textvariable=v, bg=CARD_HI, fg=ACCENT if i == 0 else TEXT,
-                     font=font(18, "bold")).pack(anchor="w")
-            tk.Label(cell, text=name, bg=CARD_HI, fg=MUTED, font=font(12)).pack(anchor="w")
-            stat_vars[name] = v
-        tbl = tk.Frame(f, bg=CARD)
-        tbl.pack(fill="x", pady=(14, 0))
-        table = ttk.Treeview(tbl, columns=cols, show="headings", height=4, style="Rec.Treeview")
-        for c, w in zip(cols, widths):
-            table.heading(c, text=c)
-            table.column(c, width=w, anchor="center")
-        table.pack(fill="x", expand=True)
-        return stat_vars, table
+    # ---- Log 輸出與捲動 -------------------------------------------
+    def _on_log_scroll_cmd(self, *args):
+        self.log.yview(*args)
+        _, last = self.log.yview()
+        self._set_auto_scroll(last >= 0.98)
 
-    def _build_controls(self):
-        bar = tk.Frame(self.left, bg=BG)
-        bar.pack(side="bottom", fill="x", pady=(14, 0))
-        self.ctrl_bar = bar
-        self.btn_start = RoundButton(bar, "▶  開始刷關", self.on_start, GREEN,
-                                     width=196, height=48, size=16, bg=BG)
-        self.btn_pause = RoundButton(bar, "暫停", self.on_pause, AMBER, width=110,
-                                     height=48, style="outline", bg=BG)
-        self.btn_stop = RoundButton(bar, "結束", self.on_stop, RED, width=110,
-                                    height=48, style="outline", bg=BG)
-        self.btn_start.pack(side="left")
-        self.btn_pause.pack(side="left", padx=(10, 0))
-        self.btn_stop.pack(side="left", padx=(10, 0))
+    def _on_log_yview(self, sb, first, last):
+        sb.set(first, last)
+        self._set_auto_scroll(float(last) >= 0.98)
 
-    def _build_log(self):
-        outer, inner = card(self.right, padx=0, pady=0)
-        outer.pack(fill="both", expand=True)
-        head = tk.Frame(inner, bg=CARD, padx=16, pady=10)
-        head.pack(fill="x")
-        self.log_head = head
-        self.log_title = tk.Label(head, text="執行紀錄", bg=CARD, fg=MUTED, font=font(12, "bold"))
-        self.log_title.pack(side="left")
-        link(head, "清除", self.clear_log, bg=CARD).pack(side="right")
-        tk.Label(head, text="·", bg=CARD, fg=FAINT).pack(side="right", padx=8)
-        self.link_fold = link(head, "收起設定", self.toggle_fold, bg=CARD)
-        self.link_fold.pack(side="right")
-        tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
-        # 工坊在做哪張單：釘在紀錄上方，不會被後面的輸出洗掉。有內容才顯示
-        self.pin_bar = tk.Frame(inner, bg=mix(CARD, ACCENT, 0.10), padx=16, pady=6)
-        self.pins = {}
-        for key, color in (("goal", TEXT), ("stuck", AMBER), ("sum", ACCENT)):
-            self.pins[key] = tk.Label(self.pin_bar, text="", bg=self.pin_bar["bg"], fg=color,
-                                      font=font(12), justify="left", anchor="w")
-        self.pin_bar.bind("<Configure>", lambda e: [
-            l.configure(wraplength=max(200, e.width - 36)) for l in self.pins.values()])
-        body = tk.Frame(inner, bg="#0a0e13")
-        body.pack(fill="both", expand=True)
-        self.log_body = body
-        self.log = tk.Text(body, height=6, wrap="word", state="disabled",
-                           font=(MONO, 11), relief="flat", bd=0,
-                           background="#0a0e13", foreground="#c9d4df",
-                           insertbackground=TEXT, padx=16, pady=12,
-                           selectbackground=mix(CARD, ACCENT, 0.35),
-                           highlightthickness=0, spacing1=1)
-        self.log.tag_configure("head", foreground=ACCENT)
-        self.log.tag_configure("warn", foreground=AMBER)
-        # 捲軸：觸控板滑不動時也能拖。用深色樣式，免得在深色底上很突兀
-        st = ttk.Style()
-        st.configure("Log.Vertical.TScrollbar", background=CARD_HI, troughcolor="#0a0e13",
-                     bordercolor="#0a0e13", lightcolor=CARD_HI, darkcolor=CARD_HI,
-                     arrowcolor=MUTED, gripcount=0)
-        st.map("Log.Vertical.TScrollbar", background=[("active", BORDER)])
-        sb = ttk.Scrollbar(body, orient="vertical", command=self.log.yview,
-                           style="Log.Vertical.TScrollbar")
-        self.log.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
+    def _set_auto_scroll(self, on):
+        self._auto_scroll = on
+        if on:
+            self.jump_btn.pack_forget()
+        else:
+            self.jump_btn.pack(side="right", padx=(0, 8))
 
-    def _build_footer(self):
-        bar = tk.Frame(self.page, bg=BG)
-        bar.pack(side="bottom", fill="x", pady=(14, 0))
-        self.link_check = link(bar, "檢查環境", self.on_check)
-        self.link_update = link(bar, "更新程式", self.on_update)
-        self.link_check.pack(side="left")
-        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="left", padx=8)
-        self.link_update.pack(side="left")
-        link(bar, "紀錄資料夾", lambda: self.open_path(OUT)).pack(side="right")
-        tk.Label(bar, text="·", bg=BG, fg=FAINT).pack(side="right", padx=8)
-        link(bar, "通關紀錄檔", lambda: self.open_path(CLEARS)).pack(side="right")
+    def jump_to_bottom(self):
+        self._set_auto_scroll(True)
+        self.log.see("end")
 
-    # ---- 輸出 -----------------------------------------------------
+    def copy_log(self):
+        content = self.log.get("1.0", "end-1c")
+        if not content.strip():
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(content)
+        old = self.link_copy_log.cget("text")
+        self.link_copy_log.configure(text="已複製", fg=GREEN)
+        self.root.after(1500, lambda: self.link_copy_log.configure(text=old, fg=MUTED))
+
     def write(self, text, tag=None):
         self.log.configure(state="normal")
-        if tag is None and text.startswith("────"):
-            tag = "head"
-        elif tag is None and any(k in text for k in ("找不到", "看不懂", "出錯", "失敗", "⚠")):
-            tag = "warn"
+        if tag is None:
+            if text.startswith("────"):
+                tag = "head"
+            elif any(k in text for k in ("出錯", "失敗", "❌", "Error", "Traceback")):
+                tag = "err"
+            elif any(k in text for k in ("找不到", "看不懂", "⚠", "暫停", "卡住", "收工中")):
+                tag = "warn"
+            elif any(k in text for k in ("✅", "通關", "勝利", "完成", "交單", "送出了")):
+                tag = "ok"
         self.log.insert("end", text + "\n", tag or ())
         extra = int(self.log.index("end-1c").split(".")[0]) - MAX_LOG_LINES
         if extra > 0:
             self.log.delete("1.0", f"{extra + 1}.0")
-        self.log.see("end")
+        if self._auto_scroll:
+            self.log.see("end")
         self.log.configure(state="disabled")
+        if tag in ("warn", "err"):
+            self.mascot.react("warn")
 
     def pin(self, line):
         """工坊輸出裡講目標、做不出來的單、收工結算的那幾行，另外釘在紀錄上方。"""
@@ -568,8 +822,29 @@ class App:
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
 
-    def set_status(self, text, color):
-        self.pill.set(text, color)
+    def set_status(self, text, color, pulse=False):
+        self.pill.set(text, color, pulse=pulse)
+
+    # ---- 狀態同步與 HUD -------------------------------------------
+    def _compact_summary(self):
+        if self.run.running and self.run.kind in TASKS:
+            k = self.run.kind
+            name = TASK_NAMES[k]
+            if k == "stage":
+                extra = "乾跑" if self.stage_dry.get() else ("全自動" if self.stage_auto.get() else "標準")
+            elif k == "siege":
+                if self.siege_dry.get():
+                    extra = "乾跑"
+                elif self.reward_only.get():
+                    extra = "只領獎勵"
+                else:
+                    extra = f"收工 {self.until.get().strip()}"
+            else:
+                extra = dict((m[0], m[1]) for m in WS_MODES).get(self.ws_running, "")
+            badge_txt = "暫停中" if self.run.paused else f"{name}中"
+            badge_col = AMBER if self.run.paused else GREEN
+            return badge_txt, badge_col, f"{name} · {extra}（空白鍵可暫停／繼續）"
+        return TASK_NAMES.get(self.mode, ""), ACCENT, "設定已收起"
 
     def sync_buttons(self):
         busy = self.run.running
@@ -577,35 +852,71 @@ class App:
         self.btn_start.set_enabled(not busy)
         self.btn_pause.set_enabled(busy and task)
         self.btn_stop.set_enabled(busy)
-        self.btn_pause.set_text("繼續" if self.run.paused else "暫停",
+        self.btn_pause.set_text("▶ 繼續" if self.run.paused else "⏸ 暫停",
                                 GREEN if self.run.paused else AMBER)
         for l in (self.link_check, self.link_update):
             l.configure(fg=FAINT if busy else MUTED, cursor="arrow" if busy else "hand2")
-        # 刷關／城戰／工坊跑起來後收起說明卡片，把空間讓給執行紀錄
-        # （使用者回報：筆電上紀錄只剩一小條）。切到「通關紀錄」分頁時照樣顯示。
-        # 跑完**不會**自己展開：使用者回報出錯停下來時卡片彈回來，紀錄被擠成一小條，
-        # 來不及看發生什麼事。要再看設定就點上面的分頁，或紀錄右上角的「顯示設定」。
+
+        # 分頁小圓點提示目前哪一個模式在背景執行
+        for i, m in enumerate(MODES):
+            if busy and self.run.kind == m:
+                self.seg.set_dot(i, AMBER if self.run.paused else GREEN)
+            else:
+                self.seg.set_dot(i, None)
+
         hide = self.collapsed and self.mode not in PAGES
-        self.link_fold.configure(text="顯示設定" if hide else "收起設定")
+        self.link_fold.configure(text="展開設定" if hide else "收起設定")
+
         log = busy or self.mode != "notify"
         if log != bool(self.right.winfo_manager()):
             if log:
-                self.right.pack(side="top", fill="both", expand=True, pady=(14, 0))
+                self.right.pack(side="top", fill="both", expand=True, pady=(10, 0))
             else:
                 self.right.pack_forget()
-        # 紀錄分頁沒有東西可以開始：待命時整列按鈕收起來，免得以為按了是看紀錄，結果開始刷關。
-        # 有程式在跑的時候留著，才能在這頁暫停、結束。
+
         bar = busy or self.mode not in PAGES
         if bar != bool(self.ctrl_bar.winfo_manager()):
             if bar:
-                self.ctrl_bar.pack(side="bottom", fill="x", pady=(14, 0))
+                self.ctrl_bar.pack(side="bottom", fill="x", pady=(10, 0))
             else:
                 self.ctrl_bar.pack_forget()
-        shown = bool(self.mode_outer.winfo_manager())
-        if hide and shown:
-            self.mode_outer.pack_forget()
-        elif not hide and not shown:
-            self.mode_outer.pack(side="top", fill="x")
+
+        if hide:
+            btxt, bcol, desc = self._compact_summary()
+            self.compact_badge.configure(text=btxt, bg=mix(CARD_HI, bcol, 0.18),
+                                         fg=mix(bcol, "#ffffff", 0.15))
+            self.compact_text.configure(text=desc)
+            if self.mode_outer.winfo_manager():
+                self.mode_outer.pack_forget()
+            if not self.compact_outer.winfo_manager():
+                self.compact_outer.pack(side="top", fill="x")
+        else:
+            if self.compact_outer.winfo_manager():
+                self.compact_outer.pack_forget()
+            if not self.mode_outer.winfo_manager():
+                self.mode_outer.pack(side="top", fill="x")
+
+        self._update_hud()
+
+    def _update_hud(self):
+        if not self.started_at:
+            txt = ""
+        elif self.run.running and self.run.kind in TASKS:
+            sec = int(max(0, (datetime.now() - self.started_at).total_seconds()))
+            m, s = divmod(sec, 60)
+            h, m = divmod(m, 60)
+            clock = f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+            extra = ""
+            if self.run.kind == "stage":
+                cleared = self.stat_vars["這次執行通過"].get()
+                if cleared and cleared != "—":
+                    extra = f" · 本次 {cleared}"
+            txt = f"⏱ {clock}{extra}"
+        else:
+            txt = ""
+        if txt != self._last_hud:
+            self._last_hud = txt
+            self.hud_lbl.configure(text=txt)
 
     # ---- 分段切換 -------------------------------------------------
     def select_mode(self, i):
@@ -613,12 +924,10 @@ class App:
         for f in self.mode_frames.values():
             f.pack_forget()
         self.mode_frames[self.mode].pack(fill="x")
-        what = TASK_NAMES.get(self.mode, "刷關")
-        self.btn_start.set_text(f"▶  開始{what}")
-        # 點分頁 = 想看這一頁的設定，展開；正在跑的時候維持收起，紀錄才看得到
+        self._sync_start_label()
         self.collapsed = self.run.running and self.run.kind in TASKS
         self.sync_buttons()
-        self.show_game()                # 上面那行遊戲狀態的說法跟分頁有關
+        self.show_game()
         if self.mode == "records":
             self.refresh_records(force=True)
 
@@ -633,15 +942,26 @@ class App:
         self.rec_frames[self.rec_view].pack(fill="x")
 
     def select_ws_mode(self, i):
-        key, _, note = WS_MODES[i]
+        key, _, tag, col, note = WS_MODES[i]
         self.ws_mode = key
+        self.ws_badge.configure(text=tag, bg=mix(CARD_HI, col, 0.18),
+                                fg=mix(col, "#ffffff", 0.15))
+        self.ws_note_card.set_style(border=mix(BORDER, col, 0.45))
         self.ws_note.configure(text=note)
         save_settings(dict(load_settings(), workshop_mode=key))
+        self._sync_start_label()
 
     def current_tab(self):
         return self.mode
 
-    # ---- 按鈕 -----------------------------------------------------
+    # ---- 按鈕與快捷鍵 ---------------------------------------------
+    def _on_space_key(self, e):
+        if isinstance(e.widget, tk.Entry):
+            return
+        if self.run.running and self.run.kind in TASKS:
+            self.on_pause()
+            return "break"
+
     def on_start(self):
         if self.mode not in TASKS:
             return
@@ -656,7 +976,7 @@ class App:
                                      auto=self.stage_auto.get())
             else:
                 until = self.until.get().strip()
-                if not TIME_RE.match(until):
+                if not self._validate_siege_time():
                     messagebox.showwarning("看不懂", "「收工時間」請寫成 20:00 這種格式。")
                     return
                 self.run.start_siege(target=self.target.get().strip() or None,
@@ -669,7 +989,7 @@ class App:
             return
         self.started_at = datetime.now()
         self.write(f"──── {self.started_at:%H:%M:%S} 開始{TASK_NAMES[tab]} ────")
-        self.set_status(f"{TASK_NAMES[tab]}中", GREEN)
+        self.set_status(f"{TASK_NAMES[tab]}中", GREEN, pulse=True)
         self.collapsed = True
         self.sync_buttons()
 
@@ -677,16 +997,16 @@ class App:
         paused = self.run.toggle_pause()
         name = TASK_NAMES.get(self.run.kind, "")
         if paused:
-            self.write("⏸ 已暫停。可以自己操作遊戲，按「繼續」接著跑。", "warn")
-            self.set_status("暫停中", AMBER)
+            self.write("⏸ 已暫停。可以自己操作遊戲，按「繼續」或空白鍵接著跑。", "warn")
+            self.set_status("暫停中", AMBER, pulse=False)
         else:
             self.write("▶ 繼續。", "head")
-            self.set_status(f"{name}中", GREEN)
+            self.set_status(f"{name}中", GREEN, pulse=True)
         self.sync_buttons()
 
     def on_stop(self):
         self.write("正在收工，等它把紀錄寫完…", "warn")
-        self.set_status("收工中", FAINT)
+        self.set_status("收工中", FAINT, pulse=True)
         self.run.stop()
         self.btn_stop.set_enabled(False)
         self.btn_pause.set_enabled(False)
@@ -696,7 +1016,7 @@ class App:
             return
         self.write("──── 檢查環境 ────")
         self.run.start_check()
-        self.set_status("檢查中", BLUE)
+        self.set_status("檢查中", BLUE, pulse=True)
         self.sync_buttons()
 
     def on_update(self):
@@ -708,7 +1028,7 @@ class App:
             return
         self.write("──── 更新程式 ────")
         self.run.start_update()
-        self.set_status("更新中", BLUE)
+        self.set_status("更新中", BLUE, pulse=True)
         self.sync_buttons()
 
     def open_path(self, path):
@@ -730,7 +1050,7 @@ class App:
         while True:
             try:
                 line = self.run.lines.get_nowait()
-            except Exception:             # noqa: BLE001 — 佇列空了
+            except Exception:             # noqa: BLE001
                 break
             if line is None:
                 self.on_finished()
@@ -738,29 +1058,34 @@ class App:
                 self.write(line)
                 if self.run.kind == "workshop":
                     self.pin(line)
+        self._update_hud()
         self.root.after(200, self.tick)
 
     def on_finished(self):
         kind = self.run.kind
         code = self.run.returncode()
         name = TASK_NAMES.get(kind, "")
-        self.write(f"──── {name}結束（{'正常' if code == 0 else f'代碼 {code}'}） ────")
+        self.write(f"──── {name}結束（{'正常' if code == 0 else f'代碼 {code}'}） ────",
+                   "ok" if code == 0 else "err")
         if kind == "update" and code == 0:
             self.write("更新好了，請關掉這個視窗再重新打開，才會用到新版。", "warn")
         if kind == "workshop" and self.ws_running == "look" and os.path.exists(WS_LOOK_PNG):
-            subprocess.run(["open", WS_LOOK_PNG], check=False)   # 跟 終端機版-工坊.command 一樣
-        if kind in ("stage", "workshop"):        # 紀錄分頁先給剛跑完的那一種
+            subprocess.run(["open", WS_LOOK_PNG], check=False)
+        if kind in ("stage", "workshop"):
             self.rec_seg.select(0 if kind == "stage" else 1)
-        self.set_status("待命", FAINT)
+        self.set_status("待命", FAINT, pulse=False)
         self.sync_buttons()
         self.refresh_records(force=True)
+        if code == 0:
+            self.mascot.react("done")
 
     def show_game(self):
         found, text = find_game()
-        color = GREEN if found else RED
+        dot, color = ("●", GREEN) if found else ("○", RED)
         if not found and self.mode == "stage" and self.stage_auto.get():
-            text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER     # 只有刷關會幫忙開遊戲
-        self.game_label.configure(text=("● " if found else "○ ") + text, fg=color)
+            dot, text, color = "◐", "遊戲還沒開，按開始刷關會幫你打開", AMBER
+        self.game_dot.configure(text=dot, fg=color)
+        self.game_label.configure(text=text, fg=TEXT if found else color)
 
     def refresh_game(self):
         self.show_game()
@@ -777,17 +1102,19 @@ class App:
             for k, v in records.summarize(rows, since=self.started_at).items():
                 self.stat_vars[k].set(v)
             self.table.delete(*self.table.get_children())
-            for r in rows[:200]:
+            for i, r in enumerate(rows[:200]):
                 self.table.insert("", "end", values=(
-                    r.stage, f"{r.when:%m/%d %H:%M:%S}", r.duration_text, f"{r.attempts} 次"))
+                    r.stage, f"{r.when:%m/%d %H:%M:%S}", r.duration_text, f"{r.attempts} 次"),
+                    tags=("odd" if i % 2 == 0 else "even",))
             runs = records.load_workshop(WS_RECORD)
             for k, v in records.summarize_workshop(runs).items():
                 self.ws_stat_vars[k].set(v)
             self.ws_table.delete(*self.ws_table.get_children())
-            for r in runs[:200]:
+            for i, r in enumerate(runs[:200]):
                 self.ws_table.insert("", "end", values=(
                     f"{r.when:%m/%d %H:%M}", f"{r.energy} 點", f"{r.orders} 張",
-                    f"{r.coins} 個", r.rate_text))
+                    f"{r.coins} 個", r.rate_text),
+                    tags=("odd" if i % 2 == 0 else "even",))
         if not force:
             self.root.after(3000, self.refresh_records)
 
