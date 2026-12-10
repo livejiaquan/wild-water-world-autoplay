@@ -10,7 +10,7 @@ import random
 import time
 import tkinter as tk
 
-from widgets import BG, BORDER, font, mix, rounded_points, rounded_rect
+from widgets import C, font, mix, rounded_points, rounded_rect
 
 INK = "#22303f"
 MOUTH = "#9b3344"
@@ -224,7 +224,8 @@ class Actor:
         self.poked_until = 0.0
         self.last_rect = None
         # 腳底在卡片邊框上的微弱接觸陰影
-        self.shadow = canvas.create_oval(0, 0, 1, 1, fill=mix(BG, "#000000", 0.6), outline="")
+        self.shadow = canvas.create_oval(0, 0, 1, 1,
+                                         fill=mix(C["BG"], C["SHADOW"], 0.45), outline="")
         self.items = []
         for kind_, _pts, _part, _show, style in self.shapes:
             if kind_ == "poly":
@@ -235,9 +236,12 @@ class Actor:
                 it = canvas.create_line(0, 0, 0, 0, fill=style["fill"], width=style["width"] * self.s,
                                         capstyle=tk.ROUND, joinstyle=tk.ROUND)
             self.items.append(it)
-        self.bubble = [rounded_rect(canvas, 0, 0, 1, 1, 7, fill="#ffffff", outline=""),
-                       canvas.create_polygon(0, 0, 0, 0, 0, 0, fill="#ffffff", outline=""),
-                       canvas.create_text(0, 0, text="", fill="#1b2430", font=font(10, "bold"))]
+        self.bubble = [
+            rounded_rect(canvas, 0, 0, 1, 1, 7,
+                         fill=C["BUBBLE_BG"], outline=C["BUBBLE_EDGE"], width=1),
+            canvas.create_polygon(0, 0, 0, 0, 0, 0, fill=C["BUBBLE_BG"], outline=""),
+            canvas.create_text(0, 0, text="", fill=C["BUBBLE_FG"], font=font(10, "bold")),
+        ]
         for it in [self.shadow, *self.items, *self.bubble]:
             canvas.itemconfigure(it, state="hidden")
 
@@ -363,7 +367,8 @@ EASE = {
 class MascotLane(tk.Canvas):
     """卡片上緣的彩蛋舞台：底邊緊貼下面主卡片的上框。"""
 
-    def __init__(self, master, bg=BG, scale=1.0, first_gap=FIRST_GAP, gap=GAP):
+    def __init__(self, master, bg=None, scale=1.0, first_gap=FIRST_GAP, gap=GAP):
+        bg = C["BG"] if bg is None else bg
         super().__init__(master, bg=bg, height=int(52 * scale),
                          highlightthickness=0, bd=0)
         self.gap = gap
@@ -381,7 +386,18 @@ class MascotLane(tk.Canvas):
         self.bind("<Leave>", lambda e: self.configure(cursor="arrow"))
         self.bind("<Button-1>", self._on_click)
         self.bind("<Double-Button-1>", self._on_double_click)
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self._schedule(first_gap)
+
+    def _on_destroy(self, e):
+        if e.widget is self:
+            self.enabled = False
+            if self._timer is not None:
+                try:
+                    self.after_cancel(self._timer)
+                except tk.TclError:
+                    pass
+                self._timer = None
 
     def _schedule(self, span):
         if self._timer is not None:
