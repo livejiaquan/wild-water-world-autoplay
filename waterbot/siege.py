@@ -47,14 +47,21 @@ def norm_code(s):
 
 
 def split_target(name):
-    """「防守堡壘F2」→ ("防守", "堡壘", "F2")。讀不出來回 None。"""
+    """「防守堡壘F2」→ ("防守", "堡壘", "F2")。讀不出來回 None。
+
+    城市類型不只堡壘、營地：實機還有要塞、哨塔（她 12/11「城市：哨塔J8」）。
+    以前只認前兩種，哨塔、要塞的標題讀得再清楚都被當成「沒讀清楚」，
+    每次都要重讀好幾輪才按。現在任何兩個中文字的類型都接受。
+    """
     s = re.sub(r"\s+", "", name or "")
     s = s.replace("堡量", "堡壘").replace("堡曡", "堡壘").replace("營池", "營地")
-    m = re.search(r"(防守|進攻|进攻)?(堡壘|堡垒|營地|营地)([A-Za-z0-9]{1,3})$", s)
+    m = re.search(r"(防守|進攻|进攻)?([\u4e00-\u9fff]{2})([A-Za-z0-9]{1,3})$", s)
     if not m:
         return None
     side = {"进攻": "進攻"}.get(m.group(1), m.group(1))
     kind = {"堡垒": "堡壘", "营地": "營地"}.get(m.group(2), m.group(2))
+    if kind in ("防守", "進攻", "进攻", "城市"):
+        return None                 # 「防守F2」「城市J8」：類型沒讀到
     return side, kind, norm_code(m.group(3))
 
 

@@ -338,6 +338,20 @@ check("堡量 = 堡壘（形近字）", siege.same_target("堡量F2", "防守堡
 check("F2 ≠ E2", siege.same_target("防守堡壘F2", "防守堡壘E2"), False)
 check("堡壘 ≠ 營地", siege.same_target("防守堡壘F2", "防守營地F2"), False)
 
+print("\n── 城市類型不只堡壘、營地：哨塔、要塞也要認得 ──")
+for text, want in [("防守堡壘F2", ("防守", "堡壘", "F2")), ("哨塔J8", (None, "哨塔", "J8")),
+                   ("要塞F6", (None, "要塞", "F6")), ("進攻哨塔J8", ("進攻", "哨塔", "J8")),
+                   ("城市J8", None), ("防守F2", None)]:
+    check(f"split_target({text})", siege.split_target(text), want)
+check("哨塔J8 和左側清單的「進攻哨塔J8」是同一座", siege.same_target("哨塔J8", "進攻哨塔J8"), True)
+check("哨塔J8 和堡壘J8 不是同一座", siege.same_target("哨塔J8", "堡壘J8"), False)
+
+# 她 12/11 的實機截圖：標題「城市：哨塔J8」讀得很清楚，以前卻一直說「標題沒讀清楚」
+from ocr import ocr   # noqa: E402
+img = cv2.imread(os.path.join(FIX, "city_popup_sentry_J8.jpg"))
+s = siege.read(img, ocr(img), want_list=False)
+check("實機截圖：哨塔J8 的彈窗讀得到城市名稱", (s.kind, s.city), ("city", "哨塔J8"))
+
 print()
 if fails:
     print(f"{len(fails)} 個失敗：")
