@@ -236,6 +236,14 @@ class App:
         Toggle(f, "全自動：幫我打開遊戲、關掉活動彈窗", self.stage_auto).pack(anchor="w", pady=(18, 0))
         self.stage_dry = tk.BooleanVar()
         Toggle(f, "乾跑：只說要點哪裡，不真的點（測試用）", self.stage_dry).pack(anchor="w", pady=(6, 0))
+        # 同一關失敗太多次：發一次通知問要不要調整位置（不停下來）。記住上次填的次數
+        warn = tk.Frame(f, bg=CARD)
+        warn.pack(anchor="w", pady=(14, 0))
+        tk.Label(warn, text="同一關失敗超過", bg=CARD, fg=MUTED, font=font(12)).pack(side="left")
+        self.stage_warn = tk.StringVar(value=str(load_settings().get("stage_warn_tries", 30)))
+        entry(warn, self.stage_warn, 4).pack(side="left", padx=6)
+        tk.Label(warn, text="次，通知我調整位置（0 = 不通知）", bg=CARD, fg=MUTED,
+                 font=font(12)).pack(side="left")
 
         # 城戰 ---------------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -652,8 +660,14 @@ class App:
                 self.ws_running = self.ws_mode
                 self.show_pins(clear=True)
             elif tab == "stage":
+                tries = self.stage_warn.get().strip()
+                if not tries.isdigit():
+                    messagebox.showwarning("看不懂", "「同一關失敗超過幾次」請填數字，例如 30；不想收通知填 0。")
+                    return
+                save_settings(dict(load_settings(), stage_warn_tries=int(tries)))
                 self.run.start_stage(dry_run=self.stage_dry.get(),
-                                     auto=self.stage_auto.get())
+                                     auto=self.stage_auto.get(),
+                                     warn_tries=int(tries))
             else:
                 until = self.until.get().strip()
                 if not TIME_RE.match(until):

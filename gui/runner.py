@@ -83,8 +83,8 @@ class Runner:
         proc.wait()
         self.lines.put(None)      # None = 程式結束了
 
-    def start_stage(self, stop_after=None, dry_run=False, auto=False):
-        cmd = [self.python, "-u", "bot.py"]
+    def start_stage(self, stop_after=None, dry_run=False, auto=False, warn_tries=30):
+        cmd = [self.python, "-u", "bot.py", "--warn-after-tries", str(int(warn_tries))]
         if auto:
             cmd.append("--auto")
         if stop_after:

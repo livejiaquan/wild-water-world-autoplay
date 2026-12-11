@@ -287,6 +287,9 @@ def build_parser():
                     help="每分鐘最多點幾下，超過視為失控（預設 20）")
     ap.add_argument("--stop-after-stage", type=int, default=None,
                     help="打到第幾關就收工")
+    ap.add_argument("--warn-after-tries", type=int, default=30,
+                    help="同一關失敗超過幾次就發一次通知問要不要調整位置，"
+                         "不會停下來（預設 30，0 = 不通知）")
     return ap
 
 
@@ -343,6 +346,7 @@ def main():
     click_times, stage_seen, stats = [], None, {}
     stage_started = time.time()   # 目前這一關是什麼時候開始的
     attempts = 0                  # 這一關失敗重試了幾次
+    warned_tries = False          # 這一關已經發過「試太多次」的通知了
     cleared = []                  # 這次執行通過了哪幾關
     ineffective = 0               # 連續幾次「點了但畫面沒變」
     warned_stuck = False          # 已經跳過通知了，不要一直跳
@@ -492,6 +496,7 @@ def main():
                 cleared.append(victory_stage)
                 stage_started = time.time()
                 attempts = 0
+                warned_tries = False
                 stage_votes.clear()      # 換關了，舊的讀數不再參考
 
             # ---- 關卡編號：多數決才採信，單次誤讀不算 ----
@@ -606,6 +611,13 @@ def main():
                     click_times.append(time.time())
                     if s.state == "DEFEAT":
                         attempts += 1
+                        if (args.warn_after_tries and not warned_tries
+                                and attempts >= args.warn_after_tries):
+                            warned_tries = True
+                            where = f"第 {stage_seen} 關" if stage_seen else "這一關"
+                            log.say(f"{where}已經失敗 {attempts} 次，發通知問要不要調整位置（繼續刷）")
+                            notify(TITLE, f"{where}已經試了 {attempts} 次還沒過，"
+                                          f"要不要調整一下位置？程式會繼續刷，不會停。")
                     elif s.state == "VICTORY":
                         victory_pending = True
                         victory_stage = stage_seen
