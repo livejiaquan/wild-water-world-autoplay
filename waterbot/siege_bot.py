@@ -169,6 +169,7 @@ def main():
     blocked_note = None      # 上次說過的「被蓋住」（不重複洗版）
     stay = not args.wait_in_dialog or args.reward_only
     opening_until = 0.0      # 程式自己點了正中央，這個時間之前出現的城市彈窗可以按前往
+    own_popup = False        # 眼前這個城市彈窗是程式自己叫出來的（彈窗關掉前都算）
     hold_until = 0.0         # 剛從艦隊視窗回地圖，這個時間之前先不要再進去
     next_peek = 0.0          # 讀不到「我的艦隊」那一排時，下次進去看的時間
     did_in_dialog = False    # 這次進艦隊視窗有沒有派出去或按維修
@@ -308,8 +309,16 @@ def main():
         if screen.kind == "map" and mf != map_sig:
             map_sig = mf
             log.line("地圖上的我的艦隊：" + ("讀不到" if not mf else "／".join(mf)))
+        if screen.kind == "city":
+            own_popup = own_popup or now < opening_until
+        elif screen.kind != "unknown":
+            own_popup = False       # 彈窗關掉了（讀不懂的一幀不算，可能是動畫）
         if args.reward_only:
             may_open = False
+        elif own_popup and screen.kind == "city":
+            # 標題讀不清楚時要重讀好幾次（她 12/11：讀了 8 秒），不能因為過了
+            # OPENING_FOR 就把自己叫出來的彈窗當成使用者開的，卡在那邊不按
+            may_open = True
         elif now < opening_until:
             may_open = True
         elif now < hold_until:

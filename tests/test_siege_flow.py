@@ -45,6 +45,7 @@ class FakeGame:
         self.kind = "map"
         self.panel = panel            # 地圖左下角讀得到「我的艦隊」、艦隊視窗有 ✕（新流程）
         self.map_lies = False         # 地圖寫空閒，進去卻讀不到狀態
+        self.blurry_title = False     # 城市彈窗的標題一直讀不清楚（她 12/11：「城市：哨塔J8」）
         self.centred = centred        # 鏡頭是否精準對準城市
         self.near = near              # 沒精準對準，但正中央還點得到城市
         self.go_ever_opens = go_ever_opens
@@ -70,6 +71,9 @@ class FakeGame:
                 return SiegeScreen("map", targets={"防守堡壘F2": TARGET_AT},
                                    size=(W, H), map_fleets=mf)
             if self.kind == "city":
+                if self.blurry_title:
+                    return SiegeScreen("city", city=None, titled=True,
+                                       buttons={"進攻": GO_AT, "守軍": (300, 900)}, size=(W, H))
                 return SiegeScreen("city", city="堡壘F2",
                                    buttons={"前往": GO_AT, "守軍": (300, 900)},
                                    size=(W, H))
@@ -296,6 +300,18 @@ finished, _ = run(game, seconds=1.3)
 check("有進去看、也有回地圖", (taps(game, CENTER_AT) >= 1, taps(game, CLOSE_AT) >= 1), (True, True))
 check("1.3 秒內最多進去 3 次（每次隔 0.6 秒）", taps(game, CENTER_AT) <= 3, True)
 check("讀不到狀態的艦隊沒被派出去", taps(game, SEND_AT), 0)
+
+print("\n── 自己叫出來的彈窗標題讀不清楚、重讀超過 OPENING_FOR：還是要按進攻，不能卡住 ──")
+saved_open, saved_max = siege_bot.OPENING_FOR, siege_bot.UNCLEAR_TITLE_MAX
+# 她 12/11：重讀標題花了 8 秒，超過 OPENING_FOR。這裡讓重讀次數多到一定超過視窗
+siege_bot.OPENING_FOR, siege_bot.UNCLEAR_TITLE_MAX = 0.15, 40
+game = FakeGame(panel=True)
+game.f[0].update(bar=0.99, sel=False)
+game.f[1].update(status="garrison")
+game.blurry_title = True
+finished, _ = run(game, seconds=2.0)
+siege_bot.OPENING_FOR, siege_bot.UNCLEAR_TITLE_MAX = saved_open, saved_max
+check("按了進攻、派出去", (taps(game, GO_AT) >= 1, game.f[0]["sent"] >= 1), (True, True))
 
 print("\n── 讀不到「我的艦隊」那一排：隔一陣子進去看一次，不會整場不派 ──")
 game = FakeGame(panel=True)
