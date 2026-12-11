@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 import cv2
+from collections import Counter
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -541,6 +542,9 @@ class FakeGame:
         self.filter_uses, self.filter_left = 0, {}   # 海水過濾器點幾下就消失（0 = 不會）
         self.real_max = None        # 遊戲裡家園幣、體力瓶真正的最高級（None = 跟表一樣）
         self.gift_after_free = False    # 領完免費體力會停在「恭喜獲得」，要點空白處才關
+        self.buy_after_gift = False     # 關掉「恭喜獲得」後，「購買體力」視窗還開著（要按 ✕）
+        self.stains = {}            # (r, c) -> 看起來像哪個棋子：空格底圖的污漬（點了沒反應）
+        self.stain_taps = Counter()
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
@@ -580,6 +584,10 @@ class FakeGame:
             out.append(("500", *g.at(3.5, 6.0), 1.0))
             if self.free_energy:
                 out.append(("免費領取", *g.at(3.5, 5.0), 1.0))
+        elif self.popup == "buy":
+            return [("購買體力", *g.at(3.4, -0.12), 1.0), ("+100", *g.at(5.9, 2.4), 1.0),
+                    ("09:19:24後重設", *g.at(5.4, 3.3), 1.0), ("100", *g.at(5.8, 5.2), 1.0),
+                    ("$33.00", *g.at(5.9, 7.7), 1.0)]
         elif self.popup == "gift":
             return [("恭喜獲得", *g.at(3.5, -1.0), 1.0), ("體力", *g.at(3.5, 2.0), 1.0),
                     ("點擊空白區域關閉", *g.at(3.5, 9.9), 1.0)]
@@ -672,6 +680,8 @@ class FakeGame:
                                       sig=sigvec(*(("選取框蓋住的樣子", r * 7 + c)
                                                    if self.sel_changes_look and (r, c) == self.selected
                                                    else self.look_alike.get((n, lv), (n, lv))))))
+                elif rc in self.stains:
+                    out.append(W.Cell(r, c, "piece", sig=sigvec(*self.stains[rc])))
                 else:
                     out.append(W.Cell(r, c, "empty"))
         return out
@@ -700,8 +710,15 @@ class FakeGame:
                 self.events.append("free")
             return
         if self.popup == "gift":            # 「恭喜獲得」：點哪裡都會關
-            self.popup = None
+            self.popup = "buy" if self.buy_after_gift else None
             self.events.append("gift closed")
+            return
+        if self.popup == "buy":             # 只有右上角 ✕ 關得掉；點到 100 鑽石或付費禮包就算錯
+            if self.near(x, y, *B.ENERGY_CLOSE):
+                self.popup = None
+                self.events.append("buy closed")
+            elif self.near(x, y, 5.8, 5.2, r=1.0) or self.near(x, y, 5.9, 7.7, r=1.0):
+                self.bad.append(("點到付費", x, y))
             return
         if self.popup:
             if self.near(x, y, *self.close_at):
@@ -736,6 +753,8 @@ class FakeGame:
                         self.covered = ["Safari/文件"]
                 return
         rc = g.to_cell(x, y)
+        if rc in self.stains and rc not in self.board:
+            self.stain_taps[rc] += 1
         if self.dead_taps or rc in self.dead_cells:
             return
         if rc is None or rc not in self.board:
@@ -1296,6 +1315,26 @@ log = run(game)
 check("AT：遊戲沒說最高等級就不點來用，其他事照做",
       ("use 一堆家園幣" in game.events, "先不用（留著繼續合）" in log, "deliver+30" in game.events),
       (False, True, True))
+
+# AU. 她 12/11：有污漬的空格長得像 1 級玻璃（透明的）。用外觀猜成玻璃 → 點了讀不到名字 →
+#     下一輪又猜成玻璃，同一格點了 805 次。現在讀不到幾次就當成污漬，不再點
+game = FakeGame({(1, 1): ("玻璃", 1), (4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=3)
+game.stains = {(3, 6): ("玻璃", 1)}
+log = run(game, "--max-actions", "40")
+check("AU：污漬格最多點幾下就不再點，其他事照做",
+      (game.stain_taps[(3, 6)] <= 3, "deliver+30" in game.events, "應該是空格上的污漬" in log
+       or "當成空格" in log),
+      (True, True, True))
+
+# AV. 她 12/11：領完免費體力、關掉「恭喜獲得」後，「購買體力」視窗還開著，程式找不到棋盤就收工。
+#     現在按右上角 ✕ 關掉再繼續，不點鑽石、不點付費禮包
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=0, free_energy=True)
+game.gift_after_free = game.buy_after_gift = True
+log = run(game, "--max-actions", "6")
+check("AV：關掉購買體力視窗、繼續交單、沒點到付費的",
+      ("buy closed" in game.events, "deliver+30" in game.events, game.bad,
+       "看不到工坊棋盤" in reason(log)),
+      (True, True, [], False))
 
 print()
 if fails:

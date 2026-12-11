@@ -89,6 +89,8 @@ HALT_WORDS = ("其他設備", "其他设备", "其他裝置", "重啟遊戲", "�
 ENERGY_WORDS = ("體力不足", "体力不足", "補充體力", "购买体力", "購買體力", "恢復體力")
 FREE_WORDS = ("免費", "免费")
 GIFT_WORDS = ("點擊空白區域關閉", "点击空白区域关闭", "恭喜獲得", "恭喜获得")
+ENERGY_TITLE = ("購買體力", "购买体力")
+ENERGY_CLOSE = (6.95, -0.12)   # 「購買體力」視窗右上角的 ✕（格）：她 12/11 的截圖量的
 GIFT_TAP = (-0.35, 4.5)   # 關「恭喜獲得」點哪裡（格）：棋盤左邊框外的空隙，畫面回來後點到也不會怎樣
 NOSEL_BLANK = 2         # 同一格點了幾次都沒有選取框，就當成空格上的污漬，不再點
 
@@ -518,6 +520,14 @@ class Bot:
                                   W.sig_dist(self.sigs.get(c.rc), c.sig) < SIG_SAME):
                 p.web = c.kind == "web"
                 continue
+            if c.rc in self.blank:
+                if W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME:
+                    self.forget(c.rc)
+                    continue                # 還是那塊污漬
+                del self.blank[c.rc]        # 外觀變了：真的有東西放上來
+                self.nosel.pop(c.rc, None)
+            # 污漬要先擋：她 12/11 那次一格有污漬的空格長得像 1 級玻璃（透明的），
+            # 先用外觀猜成玻璃 → 點了讀不到名字 → 下一輪又猜成玻璃，點了 805 次
             hit = self._from_cache(c.sig)
             if hit:
                 self.pieces[c.rc] = P.Piece(c.rc, hit[0], hit[1], web=c.kind == "web",
@@ -526,11 +536,6 @@ class Bot:
                 self.guessed.add(c.rc)
                 continue
             self.forget(c.rc)
-            if c.rc in self.blank:
-                if W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME:
-                    continue                # 還是那塊污漬
-                del self.blank[c.rc]        # 外觀變了：真的有東西放上來
-                self.nosel.pop(c.rc, None)
             if time.time() - self.unreadable.get(c.rc, 0) > 120:
                 todo.append(c)
         for rc in [rc for rc in self.blank if self.cells[rc].kind != "piece"]:
@@ -1028,6 +1033,12 @@ class Bot:
         info = self.last_info = self.info_now(rc)
         if not info.name:
             self.selected, self.sel_known = None, False
+            self.nosel[rc] = self.nosel.get(rc, 0) + 1
+            cell = self.cells.get(rc)
+            if self.nosel[rc] >= NOSEL_BLANK and cell is not None and cell.kind == "piece":
+                self.blank[rc] = cell.sig
+                self.log.say(f"{rc} 點了 {self.nosel[rc]} 次都讀不到名字，"
+                             f"應該是空格上的污漬，之後不再點它")
         if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
             self.selected, self.sel_known = rc, True
             self.guessed.discard(rc)
@@ -1404,7 +1415,7 @@ def main(argv=None):
     reason = "正常結束"
     unknown_since = None
     idle_since, last_why = None, None
-    actions = popup_tries = gift_tries = 0
+    actions = popup_tries = gift_tries = energy_tries = 0
     busy_said = False
     try:
         while running:
@@ -1452,6 +1463,24 @@ def main(argv=None):
                 time.sleep(SETTLE_POPUP)
                 continue
             gift_tries = 0
+            if bot.grid is not None and W.find_text(
+                    [it for it in items if it[2] < bot.grid.y0], *ENERGY_TITLE):
+                # 領完免費體力、關掉「恭喜獲得」之後，「購買體力」視窗還開著（她 12/11 那次）。
+                # 還有免費的就領；沒有就按 ✕，絕不點鑽石或付費禮包
+                if energy_tries >= 3:
+                    notify("工坊停下來了", "「購買體力」視窗關不掉，請手動按右上角 ✕")
+                    reason = "「購買體力」視窗關不掉"
+                    break
+                if W.find_text([it for it in items if it[2] < bot.grid.at(0, W.INFO_BAR[1])[1]],
+                               *FREE_WORDS):
+                    bot.energy_popup(img, items)
+                else:
+                    sent = bot.sent
+                    bot.tap(*bot.grid.at(*ENERGY_CLOSE), "關掉「購買體力」視窗")
+                    energy_tries += bot.sent > sent
+                time.sleep(SETTLE_POPUP)
+                continue
+            energy_tries = 0
             pop = W.read_popup(items, bot.grid) if bot.grid else None
             if pop is not None:
                 if popup_tries >= 4:            # ✕ 的位置在這台 Mac 上可能不一樣
