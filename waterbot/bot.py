@@ -102,6 +102,9 @@ class Control:
 INEFFECTIVE_BEFORE_FRONT = 3    # 連續幾次沒反應就改用前景點擊
 INEFFECTIVE_BEFORE_WARN = 8     # 連續幾次沒反應就跳通知提醒
 STUCK_COOLDOWN = 30.0           # 判定失控後先緩一緩再繼續
+# 不管有沒有效果，一分鐘點超過這麼多下就當成暴衝。只是保險：
+# VIP 可以直接跳過戰鬥時，正常刷關一分鐘就會點二、三十下，所以要比那高很多。
+HARD_CLICKS_PER_MIN = 90
 
 # 按鈕被別的視窗蓋住時，預設禮貌地跳過不點 —— 使用者可能正在用那個視窗。
 # 但人要是走開了，一直禮讓就等於整晚停擺。所以連續被擋夠久、而且確定
@@ -284,7 +287,8 @@ def build_parser():
     ap.add_argument("--max-stuck", type=float, default=300,
                     help="同一個畫面卡住幾秒就停（預設 300）")
     ap.add_argument("--max-clicks-per-min", type=int, default=20,
-                    help="每分鐘最多點幾下，超過視為失控（預設 20）")
+                    help="一分鐘內「點了畫面卻沒變」超過幾下就先冷卻（預設 20）。"
+                         "有讓畫面前進的點擊不算")
     ap.add_argument("--stop-after-stage", type=int, default=None,
                     help="打到第幾關就收工")
     ap.add_argument("--warn-after-tries", type=int, default=30,
@@ -344,6 +348,7 @@ def main():
 
     last_state, last_change = None, time.time()
     click_times, stage_seen, stats = [], None, {}
+    wasted_times = []             # 「點了但畫面沒變」的時間點，用來判斷失控
     stage_started = time.time()   # 目前這一關是什麼時候開始的
     attempts = 0                  # 這一關失敗重試了幾次
     warned_tries = False          # 這一關已經發過「試太多次」的通知了
@@ -533,6 +538,7 @@ def main():
                 if s.state == p_state:
                     # 等滿了畫面還是同一頁，代表剛才那一下沒有生效
                     ineffective += 1
+                    wasted_times.append(now)
                 else:
                     ineffective = 0
                     warned_stuck = False
@@ -580,12 +586,20 @@ def main():
                 else:
                     blocked_since = None
 
+                # 只有「點了畫面卻沒變」才算失控的跡象。以前是每一下都算，
+                # VIP 直接跳過戰鬥之後正常刷關一分鐘就超過 20 下，被誤判而白停 30 秒。
                 click_times = [t for t in click_times if time.time() - t < 60]
-                if len(click_times) >= args.max_clicks_per_min:
+                wasted_times = [t for t in wasted_times if time.time() - t < 60]
+                runaway = len(click_times) >= HARD_CLICKS_PER_MIN
+                if len(wasted_times) >= args.max_clicks_per_min or runaway:
                     # 不結束。人不在場時結束掉等於整晚白跑，
                     # 而且這種情況通常是暫時的（螢幕睡著、彈窗擋住）。
-                    log.say(f"一分鐘內點了 {len(click_times)} 下都沒進展，"
-                            f"先緩 {STUCK_COOLDOWN:.0f} 秒再試。")
+                    if runaway:
+                        log.say(f"一分鐘內點了 {len(click_times)} 下，太快了，"
+                                f"先緩 {STUCK_COOLDOWN:.0f} 秒再試。")
+                    else:
+                        log.say(f"一分鐘內有 {len(wasted_times)} 下點了畫面都沒變，"
+                                f"先緩 {STUCK_COOLDOWN:.0f} 秒再試。")
                     maybe_snapshot("stalled", img, items,
                                    "點擊沒有讓畫面前進", every=300)
                     log.action(s.state, s.stage, "（冷卻）", s.click, "")
@@ -594,7 +608,7 @@ def main():
                                "點了很多次畫面都沒變，可能需要看一下")
                         warned_stuck = True
                     nap(STUCK_COOLDOWN)
-                    click_times = []
+                    click_times, wasted_times = [], []
                     continue
 
                 if args.dry_run:
