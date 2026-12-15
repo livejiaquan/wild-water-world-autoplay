@@ -152,10 +152,10 @@ r = runner.Runner()
 seen = []
 r._spawn = lambda kind, cmd, cwd: seen.append(cmd[2:])
 r.start_stage()
-r.start_stage(warn_tries=0)
+r.start_stage(warn_tries=30)
 r.start_stage(warn_tries=50, auto=True)
-check("預設 30", seen[0][:3], ["bot.py", "--warn-after-tries", "30"])
-check("0 = 不通知", seen[1][:3], ["bot.py", "--warn-after-tries", "0"])
+check("預設 0（關閉）", seen[0][:3], ["bot.py", "--warn-after-tries", "0"])
+check("自訂 30", seen[1][:3], ["bot.py", "--warn-after-tries", "30"])
 check("自訂 50 + 全自動", seen[2], ["bot.py", "--warn-after-tries", "50", "--auto"])
 
 print("── 城戰：「平常留在地圖」關掉時才加 --wait-in-dialog ──")

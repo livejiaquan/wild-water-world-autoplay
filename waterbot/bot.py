@@ -291,9 +291,13 @@ def build_parser():
                          "有讓畫面前進的點擊不算")
     ap.add_argument("--stop-after-stage", type=int, default=None,
                     help="打到第幾關就收工")
-    ap.add_argument("--warn-after-tries", type=int, default=30,
+    ap.add_argument("--warn-after-tries", type=int, default=0,
                     help="同一關失敗超過幾次就發一次通知問要不要調整位置，"
-                         "不會停下來（預設 30，0 = 不通知）")
+                         "不會停下來（預設 0 = 不通知）。VIP 秒跳過時幾十次一兩分鐘"
+                         "就到了，所以預設關掉")
+    ap.add_argument("--warn-no-progress", type=float, default=300,
+                    help="幾秒都沒有「點了畫面就前進」就發一次通知，可能是斷線或卡住，"
+                         "不會停下來（預設 300，0 = 不通知）")
     return ap
 
 
@@ -355,6 +359,11 @@ def main():
     cleared = []                  # 這次執行通過了哪幾關
     ineffective = 0               # 連續幾次「點了但畫面沒變」
     warned_stuck = False          # 已經跳過通知了，不要一直跳
+    # 「有進展」= 點了一下，畫面真的換到別頁。正常刷關不管關卡難不難，
+    # 幾秒就有一次；斷網或遊戲當住時就不會有。不看關卡編號、也不看狀態
+    # 有沒有跳來跳去，所以 OCR 讀錯不會讓它誤報或歸零。
+    last_progress = time.time()
+    warned_no_progress = False
     blocked_since = None          # 從什麼時候開始被遮擋
     stage_votes = deque(maxlen=STAGE_VOTES)   # 最近幾次讀到的關卡編號
     victory_pending = False       # 點了「下一關」，還在等畫面離開勝利頁
@@ -454,6 +463,7 @@ def main():
                 paused_for = time.time() - paused_at
                 last_change += paused_for
                 stage_started += paused_for
+                last_progress += paused_for
                 continue
 
             win = pick_window(args.app)   # 視窗可能被移動或縮放，每圈重抓
@@ -528,6 +538,19 @@ def main():
                 notify(TITLE, f"停下來了：{reason}，請看一下遊戲畫面")
                 break
 
+            # ---- 太久沒有進展：可能斷線或遊戲當住，通知但不停 ----
+            # 上面的「卡在同一個畫面」會被 OCR 讀數跳動重新計時，抓不到
+            # 「一直轉圈、讀成好幾種狀態」這種卡法；這裡只看有沒有真的前進。
+            stalled_for = time.time() - last_progress
+            if (args.warn_no_progress and not warned_no_progress
+                    and stalled_for >= args.warn_no_progress):
+                warned_no_progress = True
+                log.say(f"已經 {human_time(stalled_for)} 沒有進展，"
+                        f"可能斷線或卡住了，發通知（繼續試）")
+                log.snapshot(img, "no_progress", items, "太久沒有進展")
+                notify(TITLE, f"已經 {human_time(stalled_for)} 沒有進展，"
+                              f"可能斷線或卡住了，請看一下遊戲畫面。程式會繼續試，不會停。")
+
             # ---- 剛點過：畫面還沒離開原狀態就繼續快速等，不重複點 ----
             if pending:
                 p_state, p_deadline = pending
@@ -542,6 +565,8 @@ def main():
                 else:
                     ineffective = 0
                     warned_stuck = False
+                    last_progress = time.time()
+                    warned_no_progress = False
                 pending = None
 
             # ---- 認得畫面，但關鍵按鈕讀不到 ----
@@ -574,6 +599,8 @@ def main():
                                 f"{blocked_for:.0f} 秒，而且沒人在用電腦，"
                                 f"把遊戲拉到前面點")
                     else:
+                        # 人正在用電腦、把遊戲蓋住了：不算卡住，不用發通知吵他
+                        last_progress = time.time()
                         if maybe_snapshot("blocked", img, items,
                                           f"被 {','.join(blockers)} 蓋住",
                                           every=30):

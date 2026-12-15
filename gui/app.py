@@ -240,7 +240,8 @@ class App:
         warn = tk.Frame(f, bg=CARD)
         warn.pack(anchor="w", pady=(14, 0))
         tk.Label(warn, text="同一關失敗超過", bg=CARD, fg=MUTED, font=font(12)).pack(side="left")
-        self.stage_warn = tk.StringVar(value=str(load_settings().get("stage_warn_tries", 30)))
+        # 舊版每次開始都把 30 存進 stage_warn_tries，換新名字才不會沿用那個 30
+        self.stage_warn = tk.StringVar(value=str(load_settings().get("stage_warn_tries_v2", 0)))
         entry(warn, self.stage_warn, 4).pack(side="left", padx=6)
         tk.Label(warn, text="次，通知我調整位置（0 = 不通知）", bg=CARD, fg=MUTED,
                  font=font(12)).pack(side="left")
@@ -662,9 +663,9 @@ class App:
             elif tab == "stage":
                 tries = self.stage_warn.get().strip()
                 if not tries.isdigit():
-                    messagebox.showwarning("看不懂", "「同一關失敗超過幾次」請填數字，例如 30；不想收通知填 0。")
+                    messagebox.showwarning("看不懂", "「同一關失敗超過幾次」請填數字，例如 100；不想收通知填 0。")
                     return
-                save_settings(dict(load_settings(), stage_warn_tries=int(tries)))
+                save_settings(dict(load_settings(), stage_warn_tries_v2=int(tries)))
                 self.run.start_stage(dry_run=self.stage_dry.get(),
                                      auto=self.stage_auto.get(),
                                      warn_tries=int(tries))
