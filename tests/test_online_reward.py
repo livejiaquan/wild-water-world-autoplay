@@ -170,6 +170,7 @@ class FakeGame:
 
 
 REAL_PLAN = siege.plan
+SHOTS = {}   # 上一次 run() 存下的截圖：{標籤: [檔名]}
 
 
 def run(game, seconds, extra=()):
@@ -213,6 +214,9 @@ def run(game, seconds, extra=()):
         if not done.is_set():
             open(siege_bot.STOP_FILE, "w").close()
             done.wait(timeout=10)
+        SHOTS.clear()
+        for f in os.listdir(os.path.join(tmp, "shots")):
+            SHOTS.setdefault(f.rsplit("_", 2)[0], []).append(f)
         return done.is_set(), said
     finally:
         siege.plan = REAL_PLAN
@@ -283,6 +287,7 @@ check("沒點過正中央的城市", taps(game, CENTER_AT), 0)
 check("沒按過前往", taps(game, GO_AT), 0)
 check("領完自己收工（沒等到 STOP 檔）", time.time() - t0 < 7.5, True)
 check("收工有通知", any("領完" in str(x) for x in said), True)
+check("判定領完時有存面板截圖", len(SHOTS["siege_reward_done"]), 1)
 last_chest = max(i for i, (k, a) in enumerate(game.log) if a == CHEST_AT)
 check("三檔之間停在面板上等，沒按 ✕ 關面板",
       sum(1 for k, a in game.log[:last_chest] if k == "panel" and a == CLOSE_AT), 0)

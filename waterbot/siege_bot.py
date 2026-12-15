@@ -195,7 +195,8 @@ def main():
         if args.reward_only and next_reward == float("inf"):
             # 只領獎勵模式沒有別的事好做：領完了或面板打不開，就收工
             done = open_fails < REWARD_OPEN_FAILS
-            reason = (f"今天的在線獎勵領完了（這次領到 {rewards} 檔）" if done
+            reason = (f"今天的在線獎勵領完了（這次領到 {rewards} 檔，"
+                      f"面板截圖存在 waterbot/out/shots 裡 siege_reward_done 開頭的圖）" if done
                       else "城戰面板打不開，領不了在線獎勵")
             notify("城戰在線獎勵", reason, kind="done" if done else "stuck")
             break
@@ -284,6 +285,10 @@ def main():
                     if reward_empty >= REWARD_EMPTY_MAX:
                         next_reward = float("inf")
                         log.say("面板上沒有可以領的、也沒有倒數，今天的在線獎勵應該領完了")
+                        # 留一張圖：她回來看得出是真的領完，還是倒數讀錯提早收工
+                        log.snapshot(img, "siege_reward_done", items,
+                                     f"判定今天的在線獎勵領完了（這次領到 {rewards} 檔、"
+                                     f"面板上看得到已領 {o.claimed} 個）")
                     else:
                         next_reward = time.time() + REWARD_RECHECK
                 panel_open = True
