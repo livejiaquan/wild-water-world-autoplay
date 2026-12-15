@@ -812,6 +812,11 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
     if screen.kind == "panel":
         if screen.online and screen.online.ready_at:
             return Action("tap", screen.online.ready_at, why="城戰在線獎勵可以領了，點寶箱")
+        if reward_only:
+            # 只領獎勵沒別的事做，不用回地圖：停在面板上看倒數，少開關一次面板
+            o = screen.online
+            secs = min(max(o.wait, 1), 5) if o and o.wait else 3
+            return Action("wait", seconds=secs, why="只領獎勵：停在面板上等下一個寶箱")
         return Action("tap", screen.close_at, why="城市爭奪戰面板，按右上角 ✕ 關掉")
 
     if screen.kind == "reward":

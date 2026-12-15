@@ -104,8 +104,10 @@ class FakeGame:
     在線獎勵照數值表的規則：領完一檔，下一檔從那時開始倒數（這裡縮短成 gap 秒）。"""
 
     def __init__(self, stages=7, gap=0.6, chest_works=True, ready_first=True,
-                 icon_works=True):
+                 icon_works=True, live_panel=True):
         self.kind = "map"
+        self.live_panel = live_panel   # False：面板開著時倒數和寶箱都不會更新，要關掉重開
+        self.opened_at = time.time()
         self.icon_works = icon_works
         self.stages, self.gap, self.chest_works = stages, gap, chest_works
         self.claimed = 0
@@ -118,7 +120,8 @@ class FakeGame:
     def online(self):
         if self.claimed >= self.stages or self.ready_from == float("inf"):
             return OnlineReward(found=True, claimed=self.claimed)
-        left = self.ready_from - time.time()
+        now = time.time() if self.live_panel else self.opened_at
+        left = self.ready_from - now
         if left <= 0:
             return OnlineReward(found=True, ready_at=CHEST_AT, claimed=self.claimed)
         return OnlineReward(found=True, claimed=self.claimed, wait=max(0, int(left)))
@@ -146,6 +149,7 @@ class FakeGame:
             if self.kind == "map" and at == ICON_AT:
                 if self.icon_works:
                     self.kind = "panel"
+                    self.opened_at = time.time()
             elif self.kind == "map" and at == CENTER_AT:
                 self.kind = "city"
             elif self.kind == "city" and at == GO_AT:
@@ -162,6 +166,7 @@ class FakeGame:
                     self.kind = "reward"
             elif self.kind == "reward" and at == REWARD_CLOSE:
                 self.kind = "panel"            # 恭喜獲得關掉後回到面板
+                self.opened_at = time.time()
 
 
 REAL_PLAN = siege.plan
@@ -180,6 +185,7 @@ def run(game, seconds, extra=()):
         siege_bot.REWARD_RECHECK = 0.3
         siege_bot.REWARD_OPEN_RETRY = 0.3
         siege_bot.REWARD_OPEN_WAIT = 0.1
+        siege_bot.PANEL_STALE = 0.3
         siege_bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None, SIGINT=2)
         siege_bot.pick_window = lambda app: {"pid": 1, "wid": 1, "owner": "水世界",
                                              "title": "", "x": 0, "y": 0, "w": W, "h": H}
@@ -277,6 +283,23 @@ check("沒點過正中央的城市", taps(game, CENTER_AT), 0)
 check("沒按過前往", taps(game, GO_AT), 0)
 check("領完自己收工（沒等到 STOP 檔）", time.time() - t0 < 7.5, True)
 check("收工有通知", any("領完" in str(x) for x in said), True)
+last_chest = max(i for i, (k, a) in enumerate(game.log) if a == CHEST_AT)
+check("三檔之間停在面板上等，沒按 ✕ 關面板",
+      sum(1 for k, a in game.log[:last_chest] if k == "panel" and a == CLOSE_AT), 0)
+check("三檔之間只打開過一次面板", taps(game, ICON_AT) - sum(
+    1 for k, a in game.log[last_chest:] if a == ICON_AT), 1)
+check("確認領完是重開面板讀的（領完後重開 REWARD_EMPTY_MAX - 1 次）",
+      sum(1 for k, a in game.log[last_chest:] if a == ICON_AT), siege_bot.REWARD_EMPTY_MAX - 1)
+
+print("\n── 只領獎勵：面板開著不會自己更新 → 倒數到了關掉重開 ──")
+game = FakeGame(stages=3, gap=0.2, live_panel=False)
+t0 = time.time()
+finished, said = run(game, seconds=8.0, extra=("--reward-only",))
+print(f"點了 {len(game.log)} 下，領了 {game.claimed} 檔，開了 {taps(game, ICON_AT)} 次面板，"
+      f"{time.time() - t0:.1f} 秒")
+check("三檔都領到", game.claimed, 3)
+check("有關掉重開（開面板不只一次）", taps(game, ICON_AT) >= 3, True)
+check("領完自己收工", time.time() - t0 < 7.5, True)
 
 print("\n── 只領獎勵：面板打不開就收工 ──")
 game = FakeGame(icon_works=False)

@@ -58,6 +58,7 @@ REWARD_EMPTY_MAX = 3    # 連續幾次都這樣，就當今天領完了，不再
 REWARD_TAP_MAX = 3      # 同一次面板點寶箱幾次都沒跳「恭喜獲得」，先關面板回去派兵
 REWARD_OPEN_WAIT = 4    # 點城戰圖示後幾秒內要看到面板，不然算沒打開
 REWARD_OPEN_FAILS = 2   # 連續幾次沒打開，這次執行就不領了（不能讓領獎拖累派兵）
+PANEL_STALE = 20        # 只領獎勵停在面板上：倒數該到了過幾秒寶箱還沒出現，就關掉面板重開一次
 OPENING_FOR = 8         # 點了正中央之後幾秒內，城市彈窗出來就按前往（之後出現的彈窗當成使用者自己開的）
 PEEK_EVERY = 20         # 地圖上讀不到「我的艦隊」那一排時，每隔幾秒進艦隊視窗看一次
 HOLD_AFTER_LEAVE = 4    # 剛從艦隊視窗回地圖，等幾秒讓左下角的狀態更新再看
@@ -271,6 +272,9 @@ def main():
                 if chest_taps < REWARD_TAP_MAX:
                     next_reward = time.time()   # 馬上領，領完回到面板再看倒數
             elif not panel_open:
+                # 只領獎勵停在面板上時，讀不到倒數不在原地重讀：等 PANEL_STALE 關掉
+                # 重開再讀。「今天領完了」要每次都是新打開的面板，才不會被同一個
+                # 沒更新的畫面騙三次就收工
                 if o.wait is not None:
                     next_reward = time.time() + o.wait + 2
                     reward_empty = 0
@@ -283,7 +287,8 @@ def main():
                     else:
                         next_reward = time.time() + REWARD_RECHECK
                 panel_open = True
-        elif screen.kind != "reward":
+        elif screen.kind != "reward" or args.reward_only:
+            # 只領獎勵會停在面板上：「恭喜獲得」關掉回到面板時要重讀下一檔的倒數
             panel_open = False
         if screen.kind == "reward" and chest_taps:
             rewards += 1                        # 點完寶箱跳出「恭喜獲得」= 領到了
@@ -340,6 +345,13 @@ def main():
             next_reward = time.time() + REWARD_RECHECK
             act = siege.Action("tap", screen.close_at,
                                why=f"寶箱點了 {chest_taps} 次都沒反應，先關面板回去派兵")
+
+        # 只領獎勵停在面板上等：倒數該到了寶箱卻沒出現（面板開著可能不會自己更新，
+        # 或根本沒讀到倒數），關掉重開一次，重開時會重讀面板
+        if (args.reward_only and screen.kind == "panel" and act.kind == "wait"
+                and time.time() >= next_reward + PANEL_STALE):
+            act = siege.Action("tap", screen.close_at,
+                               why="倒數該到了寶箱還沒出現，關掉面板重開一次")
 
         # 標題讀成別的城市：先確認不是讀錯字。實測「堡壘F2」被讀成「堡壘P2」
         if act.kind == "reset":
