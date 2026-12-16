@@ -89,6 +89,30 @@ for n, want in (("mac_watermark_produced", "o"), ("mac_watermark_merged", "·"))
           [_wm[rc] for rc in ((0, 3), (0, 5), (3, 6))], ["empty"] * 3)
     check(f"{n}：(5,0) {'剛生出舊布，有東西' if want == 'o' else '合成拖走了，是空的'}",
           B.KIND_MARK[_wm[(5, 0)]], want)
+# 她 12/16：米色的舊布被選起來時，選取框的白角被算成蛛絲，當成蜘蛛網（「解鎖」把舊布
+# 拖到舊布上）。沒有現成的截圖，用她的畫面合成：把選取中 (3,0) 的選取角貼到 (5,0) 的舊布上
+_img = load("mac_watermark_produced")[0].copy()
+_g = grid_of("mac_watermark_produced")
+
+
+def _box(rc):
+    xa, ya, xb, yb = _g.rect(*rc, inset=0.0)
+    return _img[ya:yb, xa:xb]
+
+
+_src, _dst = _box((3, 0)).copy(), _box((5, 0))
+_h, _w = min(_src.shape[0], _dst.shape[0]), min(_src.shape[1], _dst.shape[1])
+_yy, _xx = np.mgrid[0:_h, 0:_w]
+_hsv = cv2.cvtColor(_src[:_h, :_w], cv2.COLOR_BGR2HSV)
+_corner = ((_yy < _h * .2) | (_yy > _h * .8) | (_xx < _w * .2) | (_xx > _w * .8)) & (
+    ((_hsv[..., 0] >= 80) & (_hsv[..., 0] <= 100) & (_hsv[..., 1] > 60))
+    | ((_hsv[..., 1] < 45) & (_hsv[..., 2] > 200)))
+_dst[:_h, :_w][_corner] = _src[:_h, :_w][_corner]
+_c = {c.rc: c for c in W.read_cells(_img, _g)}[(5, 0)]
+check("選取中的舊布不是蜘蛛網", (_c.kind, _c.sel), ("piece", True))
+check("舊布沒選取時也不是", {c.rc: c.kind for c in W.read_cells(
+    load("mac_watermark_produced")[0], _g)}[(5, 0)], "piece")
+
 check("mac_filter_sel_a：藍色家園幣不會被當成空格",
       {c.rc: c.kind for c in W.read_cells(load("mac_filter_sel_a")[0],
                                           grid_of("mac_filter_sel_a"))}[(5, 0)], "piece")

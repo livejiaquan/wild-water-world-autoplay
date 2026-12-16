@@ -383,6 +383,12 @@ def _plain_tile(crop, hsv):
     return float((mag > 120).mean()) < 0.01
 
 
+# 蜘蛛網格的米色比例。原本 0.15，她 12/16：米色的「舊布」被選取時，選取框的白角
+# 加上布紋被當成蛛絲，0.16 剛好過線，就被當成蜘蛛網（「解鎖」把舊布拖到舊布上）。
+# 量過：真的蜘蛛網 ≥ 0.207（18 張截圖、198 格），舊布 0.12–0.16
+WEB_WOOD = 0.185
+
+
 def read_cells(img, grid):
     hsv_all = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     cells = []
@@ -412,7 +418,7 @@ def read_cells(img, grid):
                 kind = "empty"
             elif blue < 0.08 and wood > 0.5:
                 kind = "wood"
-            elif wood > 0.15 and web_lines > 0.05:
+            elif wood > WEB_WOOD and web_lines > 0.05:
                 kind = "web"
             else:
                 kind = "piece"
