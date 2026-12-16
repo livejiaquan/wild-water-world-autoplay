@@ -80,6 +80,18 @@ check("reward_box：每一格的種類", rows,
       ["wooooow", "wooowoo", "ooooooo", "oooo·oo", "o·oooo·", "oo··o⚡o",
        "⚡w⚡o⚡ww", "w#www##", "#######"])
 check("reward_box：獎勵區有紅點", W.reward_badge(img, g), True)
+
+# 她 12/16：空格上印著淡淡的底圖（人影、圓圈），以前被當成有東西。舊布合成成功了，
+# 程式卻說原格「還不是空的」，連兩次就停機
+for n, want in (("mac_watermark_produced", "o"), ("mac_watermark_merged", "·")):
+    _wm = {c.rc: c.kind for c in W.read_cells(load(n)[0], grid_of(n))}
+    check(f"{n}：有底圖的空格 (0,3)(0,5)(3,6) 是空格",
+          [_wm[rc] for rc in ((0, 3), (0, 5), (3, 6))], ["empty"] * 3)
+    check(f"{n}：(5,0) {'剛生出舊布，有東西' if want == 'o' else '合成拖走了，是空的'}",
+          B.KIND_MARK[_wm[(5, 0)]], want)
+check("mac_filter_sel_a：藍色家園幣不會被當成空格",
+      {c.rc: c.kind for c in W.read_cells(load("mac_filter_sel_a")[0],
+                                          grid_of("mac_filter_sel_a"))}[(5, 0)], "piece")
 check("board_busy：訂單列捲走了，看不到獎勵區", W.reward_badge(*load("board_busy")[:1], grid_of("board_busy")), False)
 # 她 12/8 20:28 那次：沒有獎勵箱，最左邊是海鮮披薩的訂單和紅頭髮的客人。
 # 舊判斷只算紅色有多少，把披薩當成獎勵箱的紅點，點了三次沒反應就收工

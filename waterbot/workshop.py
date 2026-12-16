@@ -366,6 +366,23 @@ def is_selected(img, grid, rc):
                    if (dr or dc) and 0 <= r + dr < ROWS and 0 <= c + dc < COLS)
 
 
+def _plain_tile(crop, hsv):
+    """空格上印著淡淡的底圖（人影、圓圈），顏色比棋盤藍暗一點，board_blue 不收，
+    以前被當成有東西：她 12/16 合成成功了，程式卻因為原格「還不是空的」判成失敗，
+    連兩次就停機。整格都是同一族的藍、又沒有任何輪廓線，就是空格。
+
+    量過：空格（有沒有底圖）藍族比例 ≥ 0.98、輪廓 0；棋子最高 0.86（彈珠汽水），
+    藍色家園幣 0.71，而且都有輪廓線。
+    """
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    fam = float(((h >= 100) & (h <= 116) & (s >= 45) & (s <= 150) & (v >= 170)).mean())
+    if fam < 0.95:
+        return False
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    mag = np.hypot(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    return float((mag > 120).mean()) < 0.01
+
+
 def read_cells(img, grid):
     hsv_all = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     cells = []
@@ -391,7 +408,7 @@ def read_cells(img, grid):
             bl = hsv[int(n * .55):, :int(m * .45)]
             tick = _hsv_frac(bl, 45, 80, 140, 255, 150, 255)
             cyan = _cyan_corners(hsv)
-            if blue > 0.93:
+            if blue > 0.93 or _plain_tile(crop, hsv):
                 kind = "empty"
             elif blue < 0.08 and wood > 0.5:
                 kind = "wood"
