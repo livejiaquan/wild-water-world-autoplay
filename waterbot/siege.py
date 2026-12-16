@@ -669,11 +669,23 @@ def _read_target_list(img, ocr_fn):
 
 
 # --------------------------------------------------------------- 決策
-# 出現這些字代表畫面要花錢或加速。城戰模式一律不碰，遇到就停下來。
+# 出現這些字代表畫面要花錢或加速。城戰模式一律不碰：什麼都不點，等它消失。
 # 只認「要花」的說法。單獨的「鑽石」不算：實測城戰中會跳「恭喜獲得」
 # 獎勵畫面，上面列著「鑽石 ×60」—— 那是拿到的，程式卻因此停掉。
 COST_WORDS = ("加速", "花費", "花费", "消耗", "購買", "购买", "立即完成",
               "使用鑽石", "使用钻石")
+# 含有要花錢的字、但本身是道具名稱的，比對前先拿掉。12/16「恭喜獲得」上的
+# 獎品「加速器」讓城戰整場停掉。拿掉的只有道具名稱本身：「購買加速器」
+# 還是會被「購買」抓到。
+BENIGN_PARTS = ("加速器",)
+
+
+def costly(text):
+    """這段字看起來是要花錢的畫面嗎（道具名稱不算）。"""
+    for b in BENIGN_PARTS:
+        text = text.replace(b, "")
+    return any(w in text for w in COST_WORDS)
+
 
 # 遇到就停下來通知人。都是「繼續點下去也沒用、或可能出事」的畫面：
 #   不足：汽油不夠維修、耐久不足（協定提示碼 51）、資源不足時常接著跳「用鑽石補」
@@ -706,7 +718,8 @@ CENTER_TRIES = 2          # 點正中央幾次叫不出正確彈窗，就退回�
 
 @dataclass
 class Action:
-    kind: str                     # tap / wait / stop / reset
+    kind: str                     # tap / wait / hold / stop / reset
+    # hold：畫面上有可能要花錢的字。主程式什麼都不點，等它消失再繼續
     at: tuple | None = None       # tap 的位置（截圖像素）
     seconds: float = 0.0          # wait 多久
     why: str = ""
@@ -749,8 +762,11 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
             return Action("stop", why=f"畫面出現「{text.strip()}」，停下來請人看")
         if any(w in text for w in SLOW_WORDS):
             return Action("wait", seconds=15, why=f"畫面出現「{text.strip()}」，先停手 15 秒")
-        if any(w in text for w in COST_WORDS):
-            return Action("stop", why=f"畫面出現「{text.strip()}」，可能要花錢，停下來")
+        # 獎勵畫面只會點「點擊空白區域關閉」，碰不到要錢的東西，上面列的是拿到的獎品
+        if screen.kind != "reward" and costly(text):
+            # 不收工：什麼都不點、等它消失。收工的話一個誤判（玩家名字、
+            # 活動圖示）整場城戰就沒了，而人常常沒看到通知
+            return Action("hold", why=f"畫面出現「{text.strip()}」，可能要花錢")
 
     if reward_only and screen.kind == "fleets":
         if screen.close_at:

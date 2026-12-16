@@ -63,6 +63,9 @@ OPENING_FOR = 8         # 點了正中央之後幾秒內，城市彈窗出來就
 PEEK_EVERY = 20         # 地圖上讀不到「我的艦隊」那一排時，每隔幾秒進艦隊視窗看一次
 HOLD_AFTER_LEAVE = 4    # 剛從艦隊視窗回地圖，等幾秒讓左下角的狀態更新再看
 HOLD_NOTHING_DONE = 20  # 地圖寫空閒、進去卻沒有能派能修的：隔幾秒再進去，不要一直開開關關
+HOLD_PEEK = 2           # 畫面有可能要花錢的字時，隔幾秒再看一次（期間什麼都不點）
+HOLD_NOTE_EVERY = 600   # 這種情況最多每幾秒存一張圖、發一次通知
+HOLD_CLEAR = 3          # 連續幾張都沒看到那些字才繼續點（OCR 偶爾漏讀一張，不能因此點下去）
 
 running = True
 
@@ -175,6 +178,9 @@ def main():
     next_peek = 0.0          # 讀不到「我的艦隊」那一排時，下次進去看的時間
     did_in_dialog = False    # 這次進艦隊視窗有沒有派出去或按維修
     map_sig = None           # 上次寫進 log 的「我的艦隊」讀值
+    hold_since = None        # 從什麼時候開始因為「可能要花錢」的字不點
+    hold_noted = 0.0         # 上次為這件事存圖、發通知的時間（字閃來閃去時不要一直通知）
+    hold_clear = 0           # 停手後連續幾張沒再看到那些字
 
     def nap_until_stop(seconds):
         """睡一段時間，切小段檢查 STOP 檔。回傳 False 代表要收工。"""
@@ -343,6 +349,32 @@ def main():
                          open_panel=time.time() >= next_reward,
                          stay_on_map=stay, may_open=may_open,
                          reward_only=args.reward_only)
+
+        # 畫面上有可能要花錢的字：什麼都不點，字消失了就繼續。放在所有
+        # 「把等待改成點擊」的規則前面，這段時間一下都不能點。
+        if act.kind == "hold":
+            if hold_since is None:
+                hold_since = time.time()
+                log.say(f"⚠️ {act.why}，先不點任何東西，等它消失再繼續")
+                if time.time() - hold_noted > HOLD_NOTE_EVERY:
+                    hold_noted = time.time()
+                    log.snapshot(img, "siege_hold", items, act.why)
+                    notify("城戰派兵", f"{act.why}，先不點，等它消失再繼續")
+            hold_clear = 0
+            last_why = act.why
+            if not nap_until_stop(HOLD_PEEK):
+                reason = "看到 STOP 檔"
+                break
+            continue
+        if hold_since is not None:
+            hold_clear += 1
+            if hold_clear < HOLD_CLEAR:
+                if not nap_until_stop(HOLD_PEEK):
+                    reason = "看到 STOP 檔"
+                    break
+                continue
+            log.say(f"✅ 可能要花錢的字不見了（停手 {time.time() - hold_since:.0f} 秒），繼續")
+            hold_since, hold_clear = None, 0
 
         # 寶箱點了好幾次都沒反應（可能認錯了寶箱）：不要卡在這裡，先回去派兵
         if act.why.startswith("城戰在線獎勵可以領了") and chest_taps >= REWARD_TAP_MAX:

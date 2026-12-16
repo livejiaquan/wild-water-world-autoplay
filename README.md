@@ -80,8 +80,10 @@ window, so a wider or rescaled Mac window does not shift them. The durability
 bar is logged but not used: measured by position, it read full bars as
 partial on a wider window.
 Repair is always the wait-it-out kind; nothing that costs diamonds or speeds
-anything up is ever tapped, and any such wording in the middle of the screen
-halts the run with a notification. The mode lives in `siege.py` (reading)
+anything up is ever tapped. When such wording shows up in the middle of the
+screen the bot stops tapping, notifies once, and carries on only after a few
+screenshots in a row without it; prizes on the reward screen (such as
+"加速器", the speed-up item) don't count. The mode lives in `siege.py` (reading)
 and `siege_bot.py` (loop), separate from the stage grinder.
 
 ## Requirements

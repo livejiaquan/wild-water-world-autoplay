@@ -1447,7 +1447,11 @@ def main(argv=None):
 
             img, items = bot.look()
             lid = bot.layout_id
-            if any(h in t for t, *_ in items for h in HALT_WORDS):
+            # 跟城戰一樣只看畫面中間：最上面的跑馬燈、最下面的聊天室有人講
+            # 「重啟遊戲」不能讓工坊停掉（帳號被擠掉的提示是畫面正中央的彈窗）
+            ih = img.shape[0]
+            if any(h in t for t, x, y, *_ in items if 0.12 * ih < y < 0.84 * ih
+                   for h in HALT_WORDS):
                 notify("工坊停下來了", "帳號好像在別的地方登入了")
                 reason = "帳號在別處登入，不搶"
                 break

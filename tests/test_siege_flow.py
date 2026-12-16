@@ -123,7 +123,7 @@ class FakeGame:
 REAL_PLAN = siege.plan
 
 
-def run(game, seconds=3.0, target=None, extra=()):
+def run(game, seconds=3.0, target=None, extra=(), ocr=None):
     """用假遊戲跑真正的 main()。回傳 (是否收工, 印出來的訊息)。"""
     tmp = tempfile.mkdtemp()
     said = []
@@ -143,7 +143,8 @@ def run(game, seconds=3.0, target=None, extra=()):
                                              "w": W, "h": H}
         siege_bot.grab = lambda win: np.zeros((H, W, 3), np.uint8)
         siege_bot.img_scale = lambda win, img: 1.0
-        siege_bot.ocr = lambda img, *a, **k: []
+        siege_bot.ocr = ocr or (lambda img, *a, **k: [])
+        siege_bot.HOLD_PEEK = 0.02
         siege_bot.covered_by = lambda *a, **k: []
         siege_bot.keep_awake = lambda: None
         siege_bot.notify = lambda *a: said.append(("通知",) + a)
@@ -333,6 +334,33 @@ finished, _ = run(game, seconds=1.0, extra=("--wait-in-dialog",))
 check("進了艦隊視窗、沒有按 ✕", (game.kind, taps(game, CLOSE_AT)), ("fleets", 0))
 
 print()
+
+print("\n── 跳出要花鑽石的視窗：不點、不收工，消失後才繼續 ──")
+game = FakeGame(centred=True)
+# 每張截圖讀到什麼：先 3 張有「花費」，第 4 張 OCR 漏讀，再 2 張有，之後就消失
+seq = [True, True, True, False, True, True]
+frame = [0]
+
+
+def cost_ocr(img, *a, **k):
+    hit = frame[0] < len(seq) and seq[frame[0]]
+    frame[0] += 1
+    with game.lock:
+        game.log.append(("ocr", hit))
+    return [("花費30鑽石加速行軍", W // 2, H // 2, 1.0)] if hit else []
+
+
+finished, said = run(game, ocr=cost_ocr)
+taps = [i for i, (k, _) in enumerate(game.log) if k != "ocr"]
+last_cost = max(i for i, e in enumerate(game.log) if e == ("ocr", True))
+clean_before_tap = sum(1 for e in game.log[last_cost:taps[0]] if e == ("ocr", False)) if taps else 0
+check("看到「花費」那段時間一下都沒點（包括 OCR 漏讀的那一張）", taps[0] > last_cost, True)
+check(f"字消失後連續 {siege_bot.HOLD_CLEAR} 張都沒看到才開始點",
+      clean_before_tap >= siege_bot.HOLD_CLEAR, True)
+check("只發一次通知（漏讀一張不重發）",
+      sum(1 for s in said if s[0] == "通知" and "花費" in s[2]), 1)
+check("之後照常派兵", game.f[1]["sent"] >= 1, True)
+
 if fails:
     print(f"{len(fails)} 個失敗：", fails)
     print("點擊順序：", game.log)

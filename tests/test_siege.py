@@ -159,10 +159,27 @@ check("前綴讀到而且不同（進攻 vs 防守），不能算", siege.find_t
 print("\n── 「鑽石」本身不等於要花錢 ──")
 check("獎勵上的鑽石不停", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
                                     [("鑽石", 1, 1, 1.0)]).kind == "stop", False)
-check("「花費 50 鑽石」要停", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
-                                    [("花費50鑽石", 1, 1, 1.0)]).kind, "stop")
-check("「加速」要停", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
-                                [("加速", 1, 1, 1.0)]).kind, "stop")
+check("「花費 50 鑽石」不點", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
+                                    [("花費50鑽石", 1, 1, 1.0)]).kind, "hold")
+check("「加速」不點", siege.plan(siege.SiegeScreen("unknown"), "防守堡壘F2",
+                                [("加速", 1, 1, 1.0)]).kind, "hold")
+
+print("\n── 「恭喜獲得」上的加速器（12/16 城戰因此整場停掉）──")
+rw = siege.SiegeScreen("reward", close_at=(300, 900), size=(600, 1000))
+gift = [("恭喜擭得", 300, 170, 1.0), ("加速器", 150, 410, 1.0), ("鑽石", 150, 580, 1.0)]
+check("獎勵畫面有加速器 → 點空白處關掉", siege.plan(rw, None, gift).kind, "tap")
+check("別的畫面單獨出現「加速器」也不算要花錢",
+      siege.plan(siege.SiegeScreen("unknown"), None, [("加速器", 1, 1, 1.0)]).kind == "hold",
+      False)
+check("「購買加速器」還是不點",
+      siege.plan(siege.SiegeScreen("unknown"), None, [("購買加速器", 1, 1, 1.0)]).kind, "hold")
+check("「加速器加速」還是不點（拿掉道具名稱後還有「加速」）",
+      siege.plan(siege.SiegeScreen("unknown"), None, [("加速器加速", 1, 1, 1.0)]).kind, "hold")
+check("獎勵畫面還是會因為帳號被擠掉而停",
+      siege.plan(rw, None, [("您的帳號在其他設備登入", 1, 1, 1.0)]).kind, "stop")
+check("地圖上出現要花錢的字（例如玩家名字）→ 不點、不收工",
+      siege.plan(siege.SiegeScreen("map", size=(600, 1000)), None,
+                 [("加速王", 300, 500, 1.0)]).kind, "hold")
 
 print("\n── 協定裡的提示（汽油不足、帳號被擠掉、操作太頻繁）──")
 u = siege.SiegeScreen("fleets")
