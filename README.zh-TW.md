@@ -141,7 +141,7 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 - 「檢查環境」＝跟 檢查環境.command 一樣。
 
 介面只是外殼，背後跑的就是 終端機版-刷關.command、終端機版-城戰.command、終端機版-工坊.command 用的同一支程式，
-所以兩種用法的行為、紀錄完全一樣，可以混著用。介面打開時，旁邊的終端機視窗不要關。
+所以兩種用法的行為、紀錄完全一樣，可以混著用。介面打開時，旁邊的終端機視窗不要關；關掉介面時它會自己跟著關。
 
 ## 家園工坊自動合成（測試版）
 

@@ -24,4 +24,20 @@ if ! ./waterbot/.venv/bin/python -c "import tkinter" 2>/dev/null; then
 fi
 
 # 介面開起來後這個終端機視窗就不用看了，可以縮到最小，但不要關。
+# 關掉介面時，這個視窗會自己跟著關。
 ./waterbot/.venv/bin/python gui/app.py
+rc=$?
+
+# 介面出錯結束：視窗留著，錯誤訊息才看得到、能截圖回報。
+if [ "$rc" -ne 0 ]; then
+    echo
+    echo "介面意外結束了（代碼 $rc）。請把這個畫面截圖回報。"
+    echo; echo "按 Enter 關閉視窗。"; read -r; exit "$rc"
+fi
+
+# 正常關掉介面：等這個啟動檔結束後，請終端機關掉這一個視窗（其他終端機視窗不動）。
+# 要等它結束才關，不然終端機會問「要終止正在執行的程式嗎」。
+TTY="$(tty)"
+nohup /bin/bash -c 'sleep 0.5; osascript -e "tell application \"Terminal\" to close (every window whose tty of selected tab is \"$1\")"' \
+    _ "$TTY" </dev/null >/dev/null 2>&1 &
+exit 0
