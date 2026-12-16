@@ -54,6 +54,8 @@ RECORD_HEAD = (pad("時間", 20) + pad("花的體力", 12) + pad("交單", 10) +
                + "每點體力換幾個\n", "-" * 68 + "\n")
 RATES_FILE = "生產紀錄.json"     # 放在 OUT 裡：每種生產器實際生出什麼（估體力用，越跑越準）
 DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停（體力在白花）
+SCAN_RETRY = 60         # 滑訂單列被打斷 3 次、或有單沒讀完整：隔幾秒再滑一次（不放棄）
+PARTIAL_RESCANS = 2     # 為了沒讀完整的單最多重滑幾次（之後等交單再說）
 BAR_SHOTS = 12          # 每次執行最多存幾張滑訂單列的截圖
 STOP_FILE = os.path.join(HERE, "STOP")
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
@@ -93,6 +95,7 @@ ENERGY_TITLE = ("購買體力", "购买体力")
 ENERGY_CLOSE = (6.95, -0.12)   # 「購買體力」視窗右上角的 ✕（格）：她 12/11 的截圖量的
 GIFT_TAP = (-0.35, 4.5)   # 關「恭喜獲得」點哪裡（格）：棋盤左邊框外的空隙，畫面回來後點到也不會怎樣
 NOSEL_BLANK = 2         # 同一格點了幾次都沒有選取框，就當成空格上的污漬，不再點
+BLANK_RECHECK = 300     # 當成污漬的格子，過幾秒再點一次確認（真的棋子可能被誤判）
 
 running = True
 
@@ -174,6 +177,19 @@ def forbidden(grid, x, y, allow_store=False):
     return None
 
 
+def _layout_done(hits, found):
+    """托盤前三個位置（30%、65%、50%）點完，看不看得出是一樣還是兩樣的單。
+
+    一樣：三個位置都點到同一個東西。兩樣：讀到兩個不同的，而且正中間是空的。
+    其他情況可能是三樣，要再點兩邊（17%、83%）。
+    """
+    if len(hits) < 3:
+        return False
+    if len(found) == 1 and all(h is not None for h in hits):
+        return True
+    return len(found) == 2 and hits[2] is None
+
+
 def on_sigint(*_):
     global running
     running = False
@@ -211,6 +227,9 @@ class Bot:
         self.selected = None      # 目前選取的格子（再點一次生產器就會生產！）
         self.sel_known = False    # selected 是確認過的，還是猜的
         self.orders_seen = {}     # 訂單的 key -> needs
+        self.scan_retry_at = None # 什麼時候再滑一次訂單列（被打斷、或有單沒讀完整）
+        self.partial_rescans = 0  # 為了沒讀完整的單重滑了幾次（交單後歸零）
+        self.partial = set()      # 有位置沒讀成、還沒記下來的訂單 key
         self.bar_off = 0.0        # 訂單列從最左邊往左捲了幾像素（key 用「捲到最左邊時的位置」）
         self.hidden = {}          # 掃訂單列時看過的訂單：key -> Order
         self.scan_due = True      # 要不要掃一次訂單列（剛開始、交單之後）
@@ -229,6 +248,7 @@ class Bot:
         self.taps_on = {}         # (r, c) -> 會用完的生產器（海水過濾器）這台已經點了幾下
         self.built = set()        # 這次自己合出來的那幾台（全新的，用完時的次數就是它能點幾次）
         self.blank = {}           # (r, c) -> 外觀：其實是空格（底圖有污漬被看成棋子），外觀沒變就不再點
+        self.blank_at = {}        # (r, c) -> 什麼時候當成污漬的（過 BLANK_RECHECK 秒要再確認）
         self.coins = 0            # 這次交單拿到的家園幣
         self.energy = None
         self.free_tried = False   # 體力 0 時點過生產器看免費體力了沒
@@ -509,6 +529,7 @@ class Bot:
             self.sel_known = False      # 以為選著某格，畫面上卻沒有選取框：不要再相信記得的
         todo = []
         for c in cells:
+            recheck = False
             if c.kind in ("empty", "wood"):
                 self.forget(c.rc)
                 continue
@@ -521,14 +542,20 @@ class Bot:
                 p.web = c.kind == "web"
                 continue
             if c.rc in self.blank:
-                if W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME:
+                fresh = time.time() - self.blank_at.get(c.rc, 0) < BLANK_RECHECK
+                if fresh and W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME:
                     self.forget(c.rc)
                     continue                # 還是那塊污漬
-                del self.blank[c.rc]        # 外觀變了：真的有東西放上來
+                # 外觀變了（真的有東西放上來），或當成污漬太久了：再點一次確認。
+                # 真的棋子剛好兩次都沒反應（動畫還沒跑完）會被誤當污漬，不能永遠不理
+                del self.blank[c.rc]
+                self.blank_at.pop(c.rc, None)
                 self.nosel.pop(c.rc, None)
+                recheck = True              # 要點來確認，不能用外觀猜（污漬會被猜成玻璃）
             # 污漬要先擋：她 12/11 那次一格有污漬的空格長得像 1 級玻璃（透明的），
             # 先用外觀猜成玻璃 → 點了讀不到名字 → 下一輪又猜成玻璃，點了 805 次
-            hit = self._from_cache(c.sig)
+            # 點過卻沒選起來的格子也一樣：要點到確定為止，不用外觀猜
+            hit = None if recheck or self.nosel.get(c.rc) else self._from_cache(c.sig)
             if hit:
                 self.pieces[c.rc] = P.Piece(c.rc, hit[0], hit[1], web=c.kind == "web",
                                             gen=c.gen or self._is_gen(hit[0], hit[1]))
@@ -540,6 +567,7 @@ class Bot:
                 todo.append(c)
         for rc in [rc for rc in self.blank if self.cells[rc].kind != "piece"]:
             del self.blank[rc]
+            self.blank_at.pop(rc, None)
             self.nosel.pop(rc, None)
         return todo
 
@@ -719,6 +747,7 @@ class Bot:
                     if self.nosel[c.rc] >= NOSEL_BLANK and c.kind == "piece":
                         # 她的棋盤底圖有幾格有深色污漬，看起來不像空格，點了當然沒反應
                         self.blank[c.rc] = c.sig
+                        self.blank_at[c.rc] = time.time()
                         note += f"（第 {self.nosel[c.rc]} 次，當成空格，不再點）"
                 self.log.line(f"  {note}")
                 continue
@@ -777,7 +806,7 @@ class Bot:
                     and len(o.needs) == 1:
                 n = o.needs[0]
                 o.needs.append(wd.Need(n.name, n.level, n.kind))
-                self.orders_seen[key] = list(o.needs)
+                self._remember_needs(o, o.needs)
                 self.scan_tried.discard(key)    # 湊齊兩個之後還要再滑過來交
                 self.log.say(f"訂單 +{o.reward} 的 {n.name} 有了卻不能交，應該是要兩個")
 
@@ -804,9 +833,17 @@ class Bot:
             self.scan_fails += 1
             self.scan_due = self.scan_fails < 3
             if not self.scan_due:
-                self.log.say("滑訂單列一直被打斷，先只看畫面上的單")
+                # 不放棄：以前要等到下次交單才再掃，後面的單一直沒看到
+                self.scan_retry_at = time.time() + SCAN_RETRY
+                self.scan_fails = 0
+                self.log.say(f"滑訂單列一直被打斷，先只看畫面上的單，{SCAN_RETRY} 秒後再滑一次")
             return None
         self.scan_fails, self.scan_due = 0, False
+        if self.partial & set(self.hidden) and self.partial_rescans < PARTIAL_RESCANS:
+            # 有單只讀到一部分（看不到的那幾張不會在主迴圈重點）：等一下再滑一次
+            self.partial_rescans += 1
+            self.scan_retry_at = time.time() + SCAN_RETRY
+            self.log.say(f"有訂單沒讀完整，{SCAN_RETRY} 秒後再滑一次訂單列")
         return True
 
     def _scan(self):
@@ -876,6 +913,8 @@ class Bot:
         """讀訂單要什麼：點托盤上的東西看圖鑑。讀過的記起來，訂單沒變就不再點。
 
         圖鑑關不掉的話回傳 None（這一輪不要再做別的，交給主迴圈處理彈窗）。
+        一張單只要有一個位置沒讀成（點不下去、圖鑑上的字沒讀到），這張就不記，
+        下次重點：以前記成「只要一樣」，之後還會被猜成「要兩個一樣的」。
         """
         orders = W.read_orders(img, items, self.grid)
         lid = self.layout_id                # 托盤的位置是用這張畫面算的
@@ -888,39 +927,74 @@ class Bot:
                 continue
             if o.done_at:
                 continue                    # 可以交的單直接交，不用知道內容
-            found = []
-            for slot in o.slots:
-                if len(found) >= 2 or not running:
-                    break
-                if not self.tap(*slot, f"看訂單 +{o.reward} 要什麼", lid=lid):
-                    if lid != self.layout_id:
-                        return None         # 版面變了，剩下的托盤位置都不能用
-                    continue
-                time.sleep(SETTLE_POPUP)
-                pimg, pitems = self.look()
-                pop = W.read_popup(pitems, self.grid)
-                if pop is None:
-                    self.evidence("order", pimg, pitems,
-                                  note=f"點訂單 +{o.reward} 的托盤 {slot}，沒跳出圖鑑")
-                    if not self.fresh or lid != self.layout_id:
-                        # 棋盤被不認得的東西蓋住（可能是圖鑑開了但字沒讀到）：
-                        # 不要再點下一個，交給主迴圈
-                        return None
-                    continue
-                if pop.title and pop.level:
-                    k = wd.lookup(pop.title, pop.level)
-                    if not any(f.name == pop.title and f.level == pop.level for f in found):
-                        found.append(wd.Need(pop.title, pop.level, k))
-                if not self.close_popup(pop):
-                    return None             # 沒讀完整，不記；下次重讀
-            if found:
-                self.orders_seen[key] = found
-                o.needs = found
+            if not o.slots:
+                continue
+            r = self._probe_one(o, lid)
+            if r is None:
+                return None
+            found, ok = r
+            if ok and found:
+                self._remember_needs(o, found)
                 self.log.say(f"訂單 +{o.reward}：" + "、".join(
                     f"{n.name}（{n.level}級）{'' if n.kind else '?'}" for n in found))
+            elif found:
+                self.partial.add(key)
+                self.log.line(f"訂單 +{o.reward}：只讀到 " + "、".join(n.name for n in found)
+                              + "，有位置沒讀成，先不記，下次再點")
             else:
                 self.log.line(f"訂單 +{o.reward}：點了托盤沒跳圖鑑")
         return orders
+
+    def _probe_one(self, o, lid):
+        """依序點一張單托盤上的位置。回傳 (讀到的東西, 每個位置都有讀成)；要中斷回傳 None。"""
+        found, hits, ok = [], [], True
+        for i, slot in enumerate(o.slots):
+            if len(found) >= 3 or not running:
+                break
+            if i == 3 and _layout_done(hits, found):
+                break
+            got = None
+            for attempt in range(2):        # 沒跳圖鑑：可能是點的那下沒收到，再點一次
+                if not self.tap(*slot, f"看訂單 +{o.reward} 要什麼", lid=lid):
+                    if lid != self.layout_id:
+                        return None         # 版面變了，剩下的托盤位置都不能用
+                    ok = False              # 這次點不下去（有人在用滑鼠）：這張先不記
+                    break
+                time.sleep(SETTLE_POPUP)
+                pimg, pitems = self.look()
+                pop = W.read_popup(pitems, self.grid)
+                if pop is None and self.fresh and lid == self.layout_id:
+                    time.sleep(SETTLE_POPUP)    # 圖鑑可能還在跳出來
+                    pimg, pitems = self.look()
+                    pop = W.read_popup(pitems, self.grid)
+                if pop is None:
+                    if not self.fresh or lid != self.layout_id:
+                        # 棋盤被不認得的東西蓋住（可能是圖鑑開了但字沒讀到）：
+                        # 不要再點下一個，交給主迴圈
+                        self.evidence("order", pimg, pitems,
+                                      note=f"點訂單 +{o.reward} 的托盤 {slot}，畫面看不懂")
+                        return None
+                    continue                # 托盤上的空位，或點的那下沒收到：再點一次
+                if pop.title and pop.level:
+                    got = (pop.title, pop.level)
+                    if not any((f.name, f.level) == got for f in found):
+                        found.append(wd.Need(pop.title, pop.level,
+                                             wd.lookup(pop.title, pop.level)))
+                else:
+                    ok = False              # 圖鑑開了，字沒讀到
+                if not self.close_popup(pop):
+                    return None             # 沒讀完整，不記；下次重讀
+                break
+            hits.append(got)
+            if not ok:
+                break
+        return found, ok
+
+    def _remember_needs(self, o, needs):
+        key = self.order_key(o)
+        self.orders_seen[key] = list(needs)
+        o.needs = list(needs)
+        self.partial.discard(key)
 
     def check_quantities(self, orders):
         """點圖鑑只知道要什麼，不知道要幾個：同一張單上兩個一樣的東西會被當成一個。
@@ -933,7 +1007,7 @@ class Bot:
                 if self.stall[key] == 3 and len(o.needs) == 1:
                     n = o.needs[0]
                     o.needs.append(wd.Need(n.name, n.level, n.kind))
-                    self.orders_seen[key] = list(o.needs)
+                    self._remember_needs(o, o.needs)
                     self.log.say(f"訂單 +{o.reward} 的 {n.name} 有了卻不能交，應該是要兩個")
             else:
                 self.stall.pop(key, None)
@@ -981,6 +1055,7 @@ class Bot:
                 self.dry = 0
                 self.orders_seen.clear()            # 訂單列會往前補，重讀
                 self.hidden, self.scan_tried = {}, set()
+                self.partial, self.partial_rescans = set(), 0
                 self.scan_due = True
                 self.stall.clear()
             return self.progress(not still, "按完成")
@@ -1037,6 +1112,7 @@ class Bot:
             cell = self.cells.get(rc)
             if self.nosel[rc] >= NOSEL_BLANK and cell is not None and cell.kind == "piece":
                 self.blank[rc] = cell.sig
+                self.blank_at[rc] = time.time()
                 self.log.say(f"{rc} 點了 {self.nosel[rc]} 次都讀不到名字，"
                              f"應該是空格上的污漬，之後不再點它")
         if p and info.name and wd.norm(info.name) == wd.norm(p.name) and info.level == p.level:
@@ -1527,6 +1603,8 @@ def main(argv=None):
             if todo and bot.identify(todo):
                 continue
             bot.settle_born()
+            if bot.scan_retry_at is not None and time.time() >= bot.scan_retry_at:
+                bot.scan_retry_at, bot.scan_due = None, True
             if bot.scan_due:
                 bot.scan_orders()
                 continue                        # 滑過訂單列：重新看畫面

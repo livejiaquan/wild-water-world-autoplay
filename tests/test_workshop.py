@@ -548,6 +548,7 @@ class FakeGame:
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
+        self.lost_tray_taps = 0     # 接下來幾次點托盤上的東西，遊戲沒收到（不跳圖鑑）
 
     # ---- 畫面
     def order_pos(self, i):
@@ -745,8 +746,15 @@ class FakeGame:
             if a <= x <= b and oy + 0.1 * g.cw <= y <= oy + 0.8 * g.cw:
                 f = (x - a) / (b - a)
                 n = len(o[1])
-                hit = (0 if 0.2 < f < 0.8 else None) if n == 1 else \
-                    (0 if f < 0.47 else 1 if f > 0.52 else None)
+                if n == 1:
+                    hit = 0 if 0.2 < f < 0.8 else None
+                elif n == 2:
+                    hit = 0 if f < 0.47 else 1 if f > 0.52 else None
+                else:                       # 三樣：三等分（實機還沒量過）
+                    hit = 0 if f < 0.33 else 1 if 0.36 < f < 0.64 else 2 if f > 0.67 else None
+                if hit is not None and self.lost_tray_taps:
+                    self.lost_tray_taps -= 1    # 點的那下遊戲沒收到
+                    return
                 if hit is not None:
                     self.popup = o[1][hit]
                     if self.cover_on_popup:
@@ -1322,8 +1330,8 @@ game = FakeGame({(1, 1): ("玻璃", 1), (4, 3): ("魚桶", 4)}, [(30, [("生魚�
 game.stains = {(3, 6): ("玻璃", 1)}
 log = run(game, "--max-actions", "40")
 check("AU：污漬格最多點幾下就不再點，其他事照做",
-      (game.stain_taps[(3, 6)] <= 3, "deliver+30" in game.events, "應該是空格上的污漬" in log
-       or "當成空格" in log),
+      (game.stain_taps[(3, 6)] <= 3, "deliver+30" in game.events,
+       log.count("(3, 6) 原本以為是") <= 2),
       (True, True, True))
 
 # AV. 她 12/11：領完免費體力、關掉「恭喜獲得」後，「購買體力」視窗還開著，程式找不到棋盤就收工。
@@ -1335,6 +1343,51 @@ check("AV：關掉購買體力視窗、繼續交單、沒點到付費的",
       ("buy closed" in game.events, "deliver+30" in game.events, game.bad,
        "看不到工坊棋盤" in reason(log)),
       (True, True, [], False))
+
+# AW. 她 12/16：有要三樣東西的訂單。以前讀到兩樣就停，第三樣永遠不知道
+game = FakeGame({(4, 3): ("魚桶", 4)},
+                [(40, [("生魚片", 2), ("魚餅", 3), ("烤魚丸", 5)])], energy=0)
+log = run(game, "--no-generate", "--max-actions", "1")
+check("AW：三樣的訂單三樣都讀到", "訂單 +40：生魚片（2級）、魚餅（3級）、烤魚丸（5級）" in log, True)
+
+# AX. 點托盤的那一下遊戲沒收到：以前這張單就記成「只要一樣」，之後還會被猜成要兩個
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(40, [("生魚片", 2), ("魚餅", 3)])], energy=0)
+game.lost_tray_taps = 1
+log = run(game, "--no-generate", "--max-actions", "1")
+check("AX：漏收一下也兩樣都讀到", "訂單 +40：生魚片（2級）、魚餅（3級）" in log, True)
+
+# AY. 一樣、兩樣的單不多點：前三個位置就看得出來，不點兩邊
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(40, [("生魚片", 2), ("魚餅", 3)]), (30, [("魚餅", 3)])],
+                energy=0)
+log = run(game, "--no-generate", "--max-actions", "1")
+check("AY：兩樣的單、一樣的單都讀對",
+      ("訂單 +40：生魚片（2級）、魚餅（3級）" in log, "訂單 +30：魚餅（3級）" in log), (True, True))
+
+print("\n── 托盤前三個位置看不看得出幾樣 ──")
+a, b = ("生魚片", 2), ("魚餅", 3)
+check("一樣：三個位置都同一個", B._layout_done([a, a, a], [a]), True)
+check("兩樣：正中間是空的", B._layout_done([a, b, None], [a, b]), True)
+check("兩樣但正中間也有東西：可能是三樣，再點兩邊", B._layout_done([a, b, b], [a, b]), False)
+check("一樣但有位置沒點到：再點兩邊", B._layout_done([None, None, a], [a]), False)
+
+print("\n── 當成污漬的格子，過一陣子要再確認（真的棋子可能被誤判）──")
+_ft = FakeTime()
+_old_time, B.time = B.time, _ft
+_old_rc = W.read_cells
+try:
+    _b = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
+    _b.grid = W.Grid(112.0, 234.0, 69.0, 69.0)
+    _sig = sigvec("玻璃", 1)
+    _b.cache = [(_sig, "玻璃", 1)]          # 外觀跟 1 級玻璃一樣
+    _b.blank, _b.blank_at = {(3, 6): _sig}, {(3, 6): _ft.time()}
+    W.read_cells = lambda img, grid: [W.Cell(3, 6, "piece", sig=_sig)]
+    _ft.sleep(60)
+    check("剛當成污漬：不點", [c.rc for c in _b.sync(None)], [])
+    _ft.sleep(B.BLANK_RECHECK)
+    check("過了 5 分鐘：要點來確認", [c.rc for c in _b.sync(None)], [(3, 6)])
+    check("確認前不用外觀猜成玻璃", (3, 6) in _b.pieces, False)
+finally:
+    B.time, W.read_cells = _old_time, _old_rc
 
 print()
 if fails:
