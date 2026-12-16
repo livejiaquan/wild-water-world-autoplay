@@ -95,6 +95,7 @@ ENERGY_TITLE = ("購買體力", "购买体力")
 ENERGY_CLOSE = (6.95, -0.12)   # 「購買體力」視窗右上角的 ✕（格）：她 12/11 的截圖量的
 GIFT_TAP = (-0.35, 4.5)   # 關「恭喜獲得」點哪裡（格）：棋盤左邊框外的空隙，畫面回來後點到也不會怎樣
 NOSEL_BLANK = 2         # 同一格點了幾次都沒有選取框，就當成空格上的污漬，不再點
+FREE_TRIES = 3          # 「購買體力」視窗上的「免費」連續點幾次還在，就改按 ✕
 BLANK_RECHECK = 300     # 當成污漬的格子，過幾秒再點一次確認（真的棋子可能被誤判）
 
 running = True
@@ -422,9 +423,17 @@ class Bot:
         if self.mismatch >= MISMATCH_STOP:
             raise Halt(f"點的位置跟畫面對不上（{note}），先停下來", "mismatch")
 
-    def empties(self, img=None):
+    def empty_set(self, img=None):
+        """空格。底圖有污漬、已經確認過是空格的（self.blank）也算，外觀沒變的話：
+        規劃器把它們算成空格，這裡不算的話，規劃器說「有 2 格可以生產」、generate 卻說
+        「只剩 1 格」，每一輪都這樣，一直原地打轉；東西生在污漬格上也會被當成沒反應"""
         cells = W.read_cells(img, self.grid) if img is not None else self.cells.values()
-        return sum(1 for c in cells if c.kind == "empty")
+        return {c.rc for c in cells if c.kind == "empty" or (
+            c.kind == "piece" and c.rc in self.blank
+            and W.sig_dist(self.blank[c.rc], c.sig) < SIG_SAME)}
+
+    def empties(self, img=None):
+        return len(self.empty_set(img))
 
     # ------------------------------------------------------------ 動
     def inside(self, x, y):
@@ -532,6 +541,7 @@ class Bot:
             recheck = False
             if c.kind in ("empty", "wood"):
                 self.forget(c.rc)
+                self.nosel.pop(c.rc, None)
                 continue
             p = self.pieces.get(c.rc)
             # 讀過名字的棋子（不是用外觀猜的）：格子沒空過就還是它。外觀會因為選取框、
@@ -752,6 +762,7 @@ class Bot:
                 self.log.line(f"  {note}")
                 continue
             self.selected, self.sel_known = c.rc, True
+            self.nosel.pop(c.rc, None)          # 讀到了：以前沒反應的次數不算數（不然整晚累積兩次就被當污漬）
             self.learn(c.rc, info)              # 合成出來的、外觀變了要重認：順便學名字
             self.learn_up(c.rc, info)
             p = P.Piece(c.rc, info.name, info.level, web=c.kind == "web",
@@ -861,7 +872,7 @@ class Bot:
         if r is None:
             return None
         img, items = r
-        self.bar_off, seen = 0.0, {}
+        self.bar_off, seen, swiped = 0.0, {}, False
         for n in range(SWIPES_MAX + 1):
             got = self.probe_orders(img, items)
             if got is None:
@@ -880,6 +891,7 @@ class Bot:
             r = self.swipe_bar(True)
             if r is None:
                 return None
+            swiped = True
             img, items = r
             dx = W.bar_shift(got, W.read_orders(img, items, self.grid), self.grid,
                              expect=self.swipe_px(True))
@@ -894,7 +906,9 @@ class Bot:
         self.hidden = seen
         self.log.say(f"訂單列一共 {len(seen)} 張：" + "、".join(
             f"+{o.reward}" for _, o in sorted(seen.items(), key=lambda kv: kv[0][1])))
-        if self.bar_off:
+        # 對不起來就跳出來的時候 bar_off 沒更新，但列其實已經捲了：有滑過就一定滑回去，
+        # 不然畫面上的單會用錯的位置當名字（同一張單被當成看得到和看不到的兩張）
+        if self.bar_off or swiped:
             if self._swipe_to_start(W.read_orders(img, items, self.grid)) is None:
                 return None
         return True
@@ -1106,7 +1120,9 @@ class Bot:
                 return False
             time.sleep(SETTLE_TAP)
         info = self.last_info = self.info_now(rc)
-        if not info.name:
+        if info.name:
+            self.nosel.pop(rc, None)            # 讀到了：以前沒反應的次數不算數
+        else:
             self.selected, self.sel_known = None, False
             self.nosel[rc] = self.nosel.get(rc, 0) + 1
             cell = self.cells.get(rc)
@@ -1215,7 +1231,7 @@ class Bot:
         img, _ = self.look()                        # 確認選取花了點時間，用新畫面再數一次空格
         if not self.fresh:
             return None
-        was_empty = {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"}
+        was_empty = self.empty_set(img)
         before = len(was_empty)
         if before < P.MIN_FREE:
             self.log.line(f"  只剩 {before} 格空，先不生產")
@@ -1228,8 +1244,7 @@ class Bot:
         if W.find_text(items, "棋盤已滿"):
             self.log.say("遊戲說棋盤已滿")
             return self.progress(False, "生產")
-        now_empty = {c.rc for c in W.read_cells(img, self.grid) if c.kind == "empty"} \
-            if self.fresh else set()
+        now_empty = self.empty_set(img) if self.fresh else set()
         # 會用完的生產器點最後一下：東西生出來、它自己消失，空格數不變，但這是成功
         gone = rc in now_empty and bool(was_empty - now_empty)
         if self.fresh and (len(now_empty) < before or gone):
@@ -1491,7 +1506,7 @@ def main(argv=None):
     reason = "正常結束"
     unknown_since = None
     idle_since, last_why = None, None
-    actions = popup_tries = gift_tries = energy_tries = 0
+    actions = popup_tries = gift_tries = energy_tries = free_tries = 0
     busy_said = False
     try:
         while running:
@@ -1552,7 +1567,10 @@ def main(argv=None):
                     reason = "「購買體力」視窗關不掉"
                     break
                 if W.find_text([it for it in items if it[2] < bot.grid.at(0, W.INFO_BAR[1])[1]],
-                               *FREE_WORDS):
+                               *FREE_WORDS) and free_tries < FREE_TRIES:
+                    # 以前這條路不計次：「免費」在不能點的地方、或點了視窗還在，就每兩秒存一張圖
+                    # 永遠轉下去。領幾次之後還在就改按 ✕
+                    free_tries += 1
                     bot.energy_popup(img, items)
                 else:
                     sent = bot.sent
@@ -1560,7 +1578,7 @@ def main(argv=None):
                     energy_tries += bot.sent > sent
                 time.sleep(SETTLE_POPUP)
                 continue
-            energy_tries = 0
+            energy_tries = free_tries = 0
             pop = W.read_popup(items, bot.grid) if bot.grid else None
             if pop is not None:
                 if popup_tries >= 4:            # ✕ 的位置在這台 Mac 上可能不一樣

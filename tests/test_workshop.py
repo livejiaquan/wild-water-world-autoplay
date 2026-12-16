@@ -584,6 +584,7 @@ class FakeGame:
         self.unknown_up = None      # 兩個表上沒有的東西拖在一起合成什麼；None = 合不起來（交換位置）
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
+        self.buy_free_label = False  # 「購買體力」視窗上有「免費」兩個字，但點了沒用
         self.lost_tray_taps = 0     # 接下來幾次點托盤上的東西，遊戲沒收到（不跳圖鑑）
 
     # ---- 畫面
@@ -624,7 +625,8 @@ class FakeGame:
         elif self.popup == "buy":
             return [("購買體力", *g.at(3.4, -0.12), 1.0), ("+100", *g.at(5.9, 2.4), 1.0),
                     ("09:19:24後重設", *g.at(5.4, 3.3), 1.0), ("100", *g.at(5.8, 5.2), 1.0),
-                    ("$33.00", *g.at(5.9, 7.7), 1.0)]
+                    ("$33.00", *g.at(5.9, 7.7), 1.0)] + \
+                ([("免費", *g.at(1.5, 5.2), 1.0)] if self.buy_free_label else [])
         elif self.popup == "gift":
             return [("恭喜獲得", *g.at(3.5, -1.0), 1.0), ("體力", *g.at(3.5, 2.0), 1.0),
                     ("點擊空白區域關閉", *g.at(3.5, 9.9), 1.0)]
@@ -1380,6 +1382,14 @@ check("AV：關掉購買體力視窗、繼續交單、沒點到付費的",
        "看不到工坊棋盤" in reason(log)),
       (True, True, [], False))
 
+# AV2. 「購買體力」視窗上有「免費」字樣、點了沒用：以前這條路不計次，每兩秒點一次存一張圖，永遠轉下去
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)])], energy=0, free_energy=True)
+game.gift_after_free = game.buy_after_gift = game.buy_free_label = True
+log = run(game, "--max-actions", "6")
+check("AV2：免費點了沒用，點幾次就改按 ✕，繼續交單",
+      ("buy closed" in game.events, "deliver+30" in game.events, game.bad,
+       log.count("領了免費體力") <= 1 + B.FREE_TRIES), (True, True, [], True))
+
 # AW. 她 12/16：有要三樣東西的訂單。以前讀到兩樣就停，第三樣永遠不知道
 game = FakeGame({(4, 3): ("魚桶", 4)},
                 [(40, [("生魚片", 2), ("魚餅", 3), ("烤魚丸", 5)])], energy=0)
@@ -1398,6 +1408,39 @@ game = FakeGame({(4, 3): ("魚桶", 4)}, [(40, [("生魚片", 2), ("魚餅", 3)]
 log = run(game, "--no-generate", "--max-actions", "1")
 check("AY：兩樣的單、一樣的單都讀對",
       ("訂單 +40：生魚片（2級）、魚餅（3級）" in log, "訂單 +30：魚餅（3級）" in log), (True, True))
+
+print("\n── 滑訂單列的對齊：托盤上的東西會晃，同一張單縮圖差一點 ──")
+_g = W.Grid(207.9, 416.5, 106.65, 106.84)
+
+
+def _ord(reward, cells, sig):
+    o = wd.Order(reward=reward, x=int(_g.x0 + cells * _g.cw))
+    o.sig = np.full((8, 24), sig, np.float32)
+    return o
+
+
+_exp = -(B.SWIPE_U[0] - B.SWIPE_U[1]) * _g.cw
+# 她 12/16：+44 前後兩張差 0.051（門檻 0.045），以前回傳 None，後面的單都沒看
+_before = [_ord(70, 1.46, .2), _ord(18, 4.08, .4), _ord(44, 6.72, .6)]
+_after = [_ord(44, 2.20, .651), _ord(16, 4.84, .8)]
+_dx = W.bar_shift(_before, _after, _g, expect=_exp)
+check("同一張單縮圖差 0.051 也對得上，位移接近這次滑的量",
+      _dx is not None and abs(_dx - _exp) < 0.5 * _g.cw, True)
+# 她 12/16：系統廣播「恭喜 XXX 招募…」的橫幅蓋過整條托盤，縮圖差 0.2 以上
+_dx = W.bar_shift(_before, [_ord(70, 1.44, .9), _ord(18, 4.08, .0), _ord(44, 6.71, .95)],
+                  _g, expect=-_exp)
+check("橫幅蓋住托盤、其實沒動：認得出沒動", _dx is not None and abs(_dx) < 0.3 * _g.cw, True)
+check("沒動（滑到底）也認得出來",
+      W.bar_shift(_before, [_ord(70, 1.46, .251), _ord(18, 4.08, .4), _ord(44, 6.72, .6)],
+                  _g, expect=_exp), 0)
+# 獎勵全一樣、只滑了 2.62 格（快到底），縮圖都差很多：錯兩張單的位移（5.24 格）
+# 跟預期的 4.5 格很近，不能因為獎勵一樣就對上去
+_same = [_ord(30, 1.0, .1), _ord(30, 3.62, .3), _ord(30, 6.24, .5)]
+_moved = [_ord(30, 1.0 - 2.62, .9), _ord(30, 3.62 - 2.62, .95), _ord(30, 6.24 - 2.62, .99)]
+check("對不上又只有獎勵一樣：回傳 None，不亂猜", W.bar_shift(_same, _moved, _g, expect=_exp), None)
+_moved2 = [_ord(30, 1.0 - 2.62, .1), _ord(30, 3.62 - 2.62, .3), _ord(30, 6.24 - 2.62, .5)]
+check("縮圖對得上就照實際滑的量（2.62 格）", round(W.bar_shift(_same, _moved2, _g, expect=_exp)
+                                       / _g.cw, 1), -2.6)
 
 print("\n── 托盤前三個位置看不看得出幾樣 ──")
 a, b = ("生魚片", 2), ("魚餅", 3)
@@ -1424,6 +1467,74 @@ try:
     check("確認前不用外觀猜成玻璃", (3, 6) in _b.pieces, False)
 finally:
     B.time, W.read_cells = _old_time, _old_rc
+
+print("\n── 規劃器：蜘蛛網底下的、表上沒有的、做水要用的玻璃 ──")
+
+
+def _pc(rc, name, lv, web=False):
+    k = wd.lookup(name, lv)
+    return P.Piece(rc, name, lv, web=web, gen=bool(k and k.kind == "gen"))
+
+
+def _od(reward, *needs):
+    o = wd.Order(reward=reward, x=0)
+    o.needs = [wd.Need(n, lv, wd.lookup(n, lv)) for n, lv in needs]
+    return o
+
+
+_all = [(r, c) for r in range(W.ROWS) for c in range(W.COLS)]
+
+
+def _plan(ps, orders, empties=None, energy=100):
+    pcs = {p.rc: p for p in ps}
+    em = empties if empties is not None else [rc for rc in _all if rc not in pcs]
+    return P.plan(pcs, em, set(), orders, energy)
+
+
+# 兩個同款都在蜘蛛網底下：以前算成現貨、成本 0，不生產也合不了，卡到收工
+_a = _plan([_pc((4, 3), "魚桶", 4), _pc((0, 0), "魚", 1, web=True), _pc((0, 1), "魚", 1, web=True)],
+           [_od(30, ("生魚片", 2))])
+check("兩個同款都在網底下：去生產一個拖上去", (_a.kind, _a.at), ("tap", (4, 3)))
+# 訂單要的東西表上沒有、棋盤上剛好兩個：以前當成「一樣的合起來省格子」合掉
+_a = _plan([_pc((4, 3), "魚桶", 4), _pc((0, 0), "海藻糖", 2), _pc((0, 1), "海藻糖", 2)],
+           [_od(30, ("海藻糖", 2))])
+check("訂單要的（表上沒有）不拿去合", _a.kind != "drag", True)
+_a = _plan([_pc((4, 3), "魚桶", 4), _pc((0, 0), "海藻糖", 2), _pc((0, 1), "海藻糖", 2)],
+           [_od(30, ("生魚片", 2))])
+check("訂單沒要的（表上沒有）照樣合", (_a.kind, _a.at, _a.to), ("drag", (0, 0), (0, 1)))
+# 有水的單、棋盤快滿：以前把玻璃收進倉庫，再生玻璃、再收，一直白花體力
+_ps = [_pc((6, 4), "簡易打撈網", 5), _pc((0, 0), "玻璃", 1), _pc((0, 1), "過濾漏斗", 2),
+       _pc((0, 2), "魚皮", 1)]
+_fill = [rc for rc in _all if rc not in {p.rc for p in _ps}]
+_ps += [_pc(rc, "魚桶", 4) for rc in _fill[:-1]]
+_a = _plan(_ps, [_od(30, ("淡水", 2))], empties=[_fill[-1]])
+check("有水的單：快滿時收的是別的，不是玻璃", (_a.kind, _a.at), ("store", (0, 2)))
+
+print("\n── 污漬格也是空格：規劃器和生產要算一樣的 ──")
+try:
+    _b = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
+    _b.grid = W.Grid(112.0, 234.0, 69.0, 69.0)
+    _sig = sigvec("玻璃", 1)
+    _b.blank = {(3, 6): _sig}
+    W.read_cells = lambda img, grid: [W.Cell(3, 6, "piece", sig=_sig), W.Cell(0, 0, "empty")]
+    check("污漬格（外觀沒變）算空格", _b.empties(0), 2)
+    W.read_cells = lambda img, grid: [W.Cell(3, 6, "piece", sig=sigvec("魚", 1)),
+                                      W.Cell(0, 0, "empty")]
+    check("東西生在污漬格上：不再算空格（生產有反應）", _b.empties(0), 1)
+finally:
+    W.read_cells = _old_rc
+
+print("\n── 滑訂單列對不起來：有滑過就一定滑回最左邊 ──")
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)]), (18, [("魚", 1)]),
+                                       (44, [("魚餅", 3)]), (16, [("魚丸", 4)])], energy=0)
+_old_bs = W.bar_shift
+W.bar_shift = lambda a, b, g, expect=None: None if expect is not None and expect < 0 \
+    else _old_bs(a, b, g, expect=expect)
+try:
+    log = run(game, "--max-actions", "2")
+finally:
+    W.bar_shift = _old_bs
+check("對不起來之後訂單列回到最左邊", ("滑完對不起來" in log, game.scroll), (True, 0.0))
 
 print()
 if fails:

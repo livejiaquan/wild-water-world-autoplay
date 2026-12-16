@@ -657,20 +657,39 @@ def bar_shift(before, after, grid, expect=None):
     tol = 0.3 * grid.cw
     lo, hi = grid.at(BAR_EDGE[0] + 0.5, 0)[0], grid.at(BAR_EDGE[1] - 0.5, 0)[0]
 
-    def fits(dx):
+    def fits(dx, same):
         hits = 0
         for src, dst, d in ((before, after, dx), (after, before, -dx)):
             for o in src:
                 p = o.x + d
                 if not lo <= p <= hi:
                     continue
-                if not any(abs(q.x - p) <= tol and _same_order(o, q) for q in dst):
+                if not any(abs(q.x - p) <= tol and same(o, q) for q in dst):
                     return None
                 hits += 1
         return hits
 
-    cands = sorted({round(a.x - b.x) for b in before for a in after if _same_order(a, b)})
-    ok = [(dx, h) for dx in cands for h in [fits(dx)] if h]
+    def solve(same, keep=lambda dx: True):
+        cands = sorted({round(a.x - b.x) for b in before for a in after if same(a, b)})
+        return [(dx, h) for dx in cands if keep(dx) for h in [fits(dx, same)] if h]
+
+    ok = solve(_same_order)
+    if not ok and expect is not None:
+        # 托盤縮圖不可靠的時候：托盤上的東西會上下晃（她 12/16 同一張單差到 0.075），
+        # 系統廣播「恭喜 XXX 招募…」的橫幅會整條蓋過托盤（差到 0.24）。
+        # 改成只比獎勵和位置，但只收「整條只有這一種對法」而且位移接近這次應該滑的量
+        # （或沒動）的。有兩種以上對得上（獎勵重複、滑到一半卡到底）就不猜
+        loose = sorted(solve(lambda a, b: a.reward == b.reward))
+        groups = []                         # 每張單算出來的位移差幾個像素，算同一種對法
+        for dx, h in loose:
+            if groups and dx - groups[-1][-1][0] <= tol:
+                groups[-1].append((dx, h))
+            else:
+                groups.append([(dx, h)])
+        if len(groups) == 1:
+            dx = max(groups[0], key=lambda t: t[1])[0]
+            if abs(dx - expect) <= 0.5 * grid.cw or abs(dx) <= tol:
+                ok = groups[0]
     if not ok:
         return None
     still = [dx for dx, h in ok if abs(dx) <= tol]

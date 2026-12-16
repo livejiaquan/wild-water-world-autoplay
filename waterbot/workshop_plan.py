@@ -181,8 +181,10 @@ class _Seq:
     def _take(self, chain, below, want):
         """棋盤上 chain 這條鏈、低於 below 級、還沒算給別人的，拿到 want 個 1 級單位為止。回傳拿到幾個。"""
         have = 0
-        for prc, c, level, _ in self.stock:         # 等級高的排前面
-            if c != chain or level >= below or prc in self.used:
+        for prc, c, level, web in self.stock:       # 等級高的排前面
+            # 蜘蛛網底下的不算：它不能拖，要另外生一個一樣的拖上去才合得到。以前算進去，
+            # 兩個同款都在網底下時成本變 0，不會去生產，就卡著不動直到收工
+            if c != chain or level >= below or prc in self.used or web:
                 continue
             if have + wd.units(level) <= want:
                 have += wd.units(level)
@@ -335,7 +337,7 @@ def plan(pieces, empties, wood, orders, energy, *, warehouse_full=False,
 
     # 5b. 省格子：表上查不到但名字等級一樣的兩個（一樣的東西一定能合，不用靠表）；
     #     沒有訂單要的鏈，低等級的一樣的也隨手合
-    act = _unknown_pair(pieces, nomerge, wood) or \
+    act = _unknown_pair(pieces, nomerge, wood, orders) or \
         _tidy_merge(items, orders, reserved, wood, TIDY_BELOW)
     if act:
         return act
@@ -452,14 +454,18 @@ def _build_generator(items, k, gens, reserved, wood):
     return _merge_toward(items, wd.kind_of(g, lv), reserved, wood)
 
 
-def _unknown_pair(pieces, nomerge, wood):
-    """表上查不到、但名字和等級一樣的兩個棋子：拖在一起。nomerge 是試過合不起來的。"""
+def _unknown_pair(pieces, nomerge, wood, orders=()):
+    """表上查不到、但名字和等級一樣的兩個棋子：拖在一起。nomerge 是試過合不起來的。
+
+    訂單要的（名字和等級都一樣）不合：表上沒有就排不了計畫，但畫面上有綠勾就能交，合掉就交不出去。
+    """
+    asked = {(wd.norm(n.name), n.level) for o in orders for n in o.needs if n.name}
     groups = {}
     for p in pieces.values():
         if p.kind is None and not p.gen and p.name and p.level:
             groups.setdefault((wd.norm(p.name), p.level), []).append(p)
     for key, same in groups.items():
-        if key in nomerge or len(same) < 2:
+        if key in nomerge or key in asked or len(same) < 2:
             continue
         a, b = _pick_pair(same, wood)
         if a and b:
@@ -493,6 +499,9 @@ def _tidy_merge(items, orders, reserved, wood, below):
 def _store_candidate(items, orders, reserved):
     """放進倉庫的人選：不在任何訂單鏈上、不是箱子瓶子幣的普通棋子。"""
     wanted = {n.kind.chain for o in orders for n in o.needs if n.kind}
+    # 水要靠海水過濾器生，過濾器是玻璃合出來的：有水的單，玻璃不能收（以前會收掉玻璃、
+    # 再點簡易打撈網生玻璃、又收掉，一直白花體力）
+    wanted |= {wd.consumable_for(c)[0] for c in list(wanted) if wd.consumable_for(c)}
     for p in sorted(items.values(), key=lambda p: p.level or 0):
         k = p.kind
         if p.rc in reserved or not p.movable or k.kind != "item" or k.chain in wanted:
