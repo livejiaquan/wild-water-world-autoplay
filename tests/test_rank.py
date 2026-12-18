@@ -1,0 +1,60 @@
+"""Offline tests. Never ship real member names or screenshots."""
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'waterbot'))
+from rank_plan import merit, plan
+from rank_video import is_zero, visible_rows
+
+
+def member(name, rank, score):
+    return dict(name=name, rank=rank, score=score)
+
+
+class RankTests(unittest.TestCase):
+    def test_units(self):
+        self.assertEqual(merit('0'), 0)
+        self.assertEqual(merit('1.42M'), 1420000)
+        self.assertEqual(merit('942.12K'), 942120)
+        for bad in ['146M', '0.1K', '?', '', '1.41']:
+            with self.assertRaises(ValueError):
+                merit(bad)
+
+    def test_cutoff(self):
+        a = member('A', 3, '1.41M')
+        b = member('B', 3, '1.42M')
+        c = member('C', 2, '1.42M')
+        self.assertEqual(plan([a, b, c], 3, 2), ([a], [c]))
+        self.assertEqual(plan([c, b], 2, 1), ([], []))
+
+    def test_vacancy(self):
+        a = member('A', 2, '0')
+        self.assertEqual(plan([a], 1), ([], [a]))
+
+    def test_incomplete(self):
+        a = member('A', 2, '1.42M')
+        for rows in [[a], [a, a], [a, member('B', 4, '1.11M')],
+                     [a, member('B', 3, '?')]]:
+            with self.assertRaises(ValueError):
+                plan(rows, 2)
+
+    def test_zero_with_icon_noise(self):
+        import cv2
+        image = np.full((50, 130, 3), 225, np.uint8)
+        for axes in [(7, 10), (3, 6)]:
+            cv2.ellipse(image, (10, 24), axes, 0, 0, 360, (0, 0, 0), 1)
+        image[27:29, 0] = 0
+        self.assertTrue(is_zero(image))
+        image[20:30, 30] = 0
+        self.assertFalse(is_zero(image))
+
+    def test_blank(self):
+        self.assertFalse(is_zero(np.full((50, 130, 3), 225, np.uint8)))
+        self.assertFalse(list(visible_rows(np.zeros((1440, 1004, 3), np.uint8))))
+
+
+if __name__ == '__main__':
+    unittest.main()
