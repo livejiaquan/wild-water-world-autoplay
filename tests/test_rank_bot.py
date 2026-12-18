@@ -80,6 +80,28 @@ class RankFlow(unittest.TestCase):
         a[606, 141] = 200
         self.assertFalse(bot.stable_header(a))
 
+    def test_unreadable_names(self):
+        groups = [dict(name='', rank=3, score='1.00K'), dict(name='A', rank=2, score='2.00K'),
+                  dict(name='A', rank=2, score='3.00K'), dict(name=' ', rank=2, score='0')]
+        bot.label(groups)
+        names = [g['name'] for g in groups]
+        self.assertEqual(len(set(names)), 4)
+        self.assertTrue(all(names))
+        self.assertEqual(bot.plan(groups, 4, 2), ([groups[0]], [groups[2], groups[1]]))
+
+    def test_read_roster_without_names(self):
+        frame = np.zeros((1440, 1004, 3), np.uint8)
+        rows = [(3, 610, self.roster[0]['rows'][0]), (2, 875, self.roster[1]['rows'][0])]
+        with patch.object(bot, 'pages', return_value=[frame]), \
+                patch.object(bot, 'sections', return_value=[(548, 3), (800, 2)]), \
+                patch.object(bot, 'located_rows', return_value=rows), \
+                patch('ocr.ocr', return_value=[('0/1', 0, 0, 1)]), \
+                patch('rank_video.read_names', side_effect=AssertionError), \
+                patch('rank_video.read_column', return_value=['1.41M', '1.42M']):
+            result = bot.read_roster(None)
+        self.assertEqual([r['name'] for r in result], ['成員 01', '成員 02'])
+        self.assertEqual([r['score'] for r in result], ['1.41M', '1.42M'])
+
     def test_reject_wrong_name(self):
         a, b = [m['rows'][0] for m in self.roster[:2]]
         b[:, :130] = a[:, :130]

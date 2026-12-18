@@ -1,13 +1,15 @@
 """Offline tests. Never ship real member names or screenshots."""
 import sys
 import unittest
+from unittest.mock import patch
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'waterbot'))
 from rank_plan import merit, plan
-from rank_video import is_zero, visible_rows
+from rank_video import is_zero, visible_rows, recognize, sections
 
 
 def member(name, rank, score):
@@ -40,6 +42,28 @@ class RankTests(unittest.TestCase):
                      [a, member('B', 3, '?')]]:
             with self.assertRaises(ValueError):
                 plan(rows, 2)
+
+    def test_missing_and_duplicate_names_do_not_change_ranking(self):
+        rows = [member('', 3, '1.00M'), member('A', 2, '1.42M'), member('A', 2, '1.41M')]
+        self.assertEqual(plan(rows, 3, 1), ([rows[0]], [rows[1]]))
+        for row in rows:
+            del row['name']
+        self.assertEqual(plan(rows, 3, 1), ([rows[0]], [rows[1]]))
+
+    def test_live_scan_never_requests_name_ocr(self):
+        row = np.full((126, 554, 3), 220, np.uint8)
+        group = dict(rows=[row], ranks=Counter({2: 1}))
+        with patch('rank_video.read_names', side_effect=AssertionError), \
+                patch('rank_video.read_column', return_value=['1.42M']):
+            recognize([group], names=False)
+        self.assertEqual((group['name'], group['score']), ('', '1.42M'))
+
+    def test_resized_badge_gap(self):
+        image = np.zeros((1440, 1004, 3), np.uint8)
+        image[548:599, 140:805] = 220
+        image[562:567, 141] = 100
+        image[581:588, 161:173] = (146, 28, 129)
+        self.assertEqual(list(sections(image)), [(548, 3)])
 
     def test_zero_with_icon_noise(self):
         import cv2

@@ -181,14 +181,20 @@ def pages(game):
     raise RuntimeError('找不到 R1 分隔列，無法核對完整名單')
 
 
+def label(groups):
+    """Use a local number on the first scan. Never identify a player by OCR."""
+    for i, group in enumerate(groups, 1):
+        group['name'] = f'成員 {i:02d}'
+
+
 def read_roster(game):
     from ocr import ocr
     totals, groups = {}, []
     for a in pages(game):
         for y, rank in sections(a):
             if rank in (2, 3) and rank not in totals:
-                label = ocr(a[y-6:y+58, 696:807], ('en-US',))
-                m = re.fullmatch(r'(\d+)/(\d+)', ''.join(str(s) for s, *_ in label))
+                header = ocr(a[y-6:y+58, 696:807], ('en-US',))
+                m = re.fullmatch(r'(\d+)/(\d+)', ''.join(str(s) for s, *_ in header))
                 if m and int(m[1]) <= int(m[2]):
                     totals[rank] = int(m[2])
         for rank, _, row in located_rows(a):
@@ -204,7 +210,8 @@ def read_roster(game):
     print(f'掃描 R3 {counts[3]} 人，R2 {counts[2]} 人，標題人數 {totals}')
     require(set(totals) == {2, 3} and counts == totals and counts[3] <= 20,
             '人數不符，請確認兩段名單都已展開')
-    recognize(groups)
+    recognize(groups, names=False)
+    label(groups)
     plan(groups, sum(totals.values()))
     return groups
 
@@ -257,6 +264,7 @@ def verified_change(game, roster, member, target):
     for old in roster:
         new = locate(after, old)
         matched.add(id(new))
+        new['name'] = old['name']  # carry the original label across reordered scans
         require(old['score'] == new['score'], '功勳改變，請重新執行')
         if old is not member:
             require(old['rank'] == new['rank'], '其他玩家的職位有變動')
@@ -269,6 +277,8 @@ def verified_change(game, roster, member, target):
 
 def run(game, apply):
     roster = read_roster(game)
+    for g in roster:
+        print(f"  R{g['rank']}　{g['score']:>8}　{g['name']}")
     down, up = plan(roster, len(roster))
     for target, members in [(2, down), (3, up)]:
         for member in members:
@@ -304,10 +314,39 @@ def run(game, apply):
     print('已重新核對全員職位，調整完成')
 
 
+class Tee:
+    """Print to the console and to a log file at the same time."""
+    def __init__(self, stream, file):
+        self.stream, self.file = stream, file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.file.write(data)
+        self.file.flush()
+
+    def flush(self):
+        self.stream.flush()
+        self.file.flush()
+
+
+def keep_log():
+    """Each run gets its own file in out/rank/logs (git-ignored: it holds rank and merit readings)."""
+    import sys
+    folder = Path(__file__).resolve().parent / 'out' / 'rank' / 'logs'
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / time.strftime('%Y%m%d-%H%M%S.txt')
+    file = open(path, 'a', encoding='utf-8')
+    sys.stdout = Tee(sys.stdout, file)
+    sys.stderr = Tee(sys.stderr, file)
+    print(f'紀錄檔：{path}')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='實際變更職位')
     args = parser.parse_args()
+    keep_log()
+    print(time.strftime('%Y-%m-%d %H:%M:%S'), '實際調職' if args.apply else '只掃描')
     try:
         run(Game(), args.apply)
     except (RuntimeError, ValueError) as error:

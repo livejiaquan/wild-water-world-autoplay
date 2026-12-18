@@ -15,10 +15,11 @@ def merit(text):
 def plan(members, expected, capacity=20):
     if not members or len(members) != expected:
         raise ValueError("人數不符")
-    if any(m["rank"] not in (2, 3) or not m["name"] for m in members):
-        raise ValueError("職位或姓名不完整")
-    if len({m["name"] for m in members}) != expected:
-        raise ValueError("名字重複")
+    # Identity is established by the scanner. OCR labels are never identifiers.
+    if any(m["rank"] not in (2, 3) for m in members):
+        raise ValueError("職位不完整")
+    if len({id(m) for m in members}) != expected:
+        raise ValueError("重複的成員資料")
     ordered = sorted(members, key=lambda m: (merit(m["score"]), m["rank"]), reverse=True)
     return ([m for m in reversed(ordered[capacity:]) if m["rank"] == 3],
             [m for m in ordered[:capacity] if m["rank"] == 2])

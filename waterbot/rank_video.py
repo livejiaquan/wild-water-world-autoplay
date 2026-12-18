@@ -21,8 +21,10 @@ def spans(mask):
 def sections(a):
     """Position and badge of each section header in reference coordinates."""
     pale = a[:, [141, 695]].min(axis=2) > 193
-    for y, end in spans(pale[:, 1] & pale[:, 0]):
-        if 540 <= y and 43 <= end-y <= 60:
+    # Downsampling can split the thin left edge where the badge overlaps it.
+    # Measure height on the uninterrupted right side and check left coverage.
+    for y, end in spans(pale[:, 1]):
+        if 540 <= y and 43 <= end-y <= 60 and pale[y:end, 0].mean() >= .8:
             b, g, r = a[y+33:y+40, 161:173].mean(axis=(0, 1))
             if g > b + 30:
                 yield int(y), 1
@@ -107,7 +109,7 @@ def is_zero(image):
             and u+a < x+w and v+b < y+h and 4 <= a <= 9 and 10 <= b <= 15)
 
 
-def recognize(groups):
+def read_names(groups):
     names = [g['rows'][0][:50, 133:] for g in groups]
     primary = list(read_column(names, ('zh-Hant', 'ja-JP', 'en-US')))
     fallback = [i for i, name in enumerate(primary) if not name or '>' in name]
@@ -115,6 +117,11 @@ def recognize(groups):
     for i, ja, ko in zip(fallback, read_column(images, ('ja-JP',)), read_column(images, ('ko-KR',))):
         primary[i] = ko if re.fullmatch('[가-힣]+', ko) else ja
 
+    return primary
+
+
+def recognize(groups, *, names=True):
+    primary = read_names(groups) if names else [''] * len(groups)
     votes = [Counter() for _ in groups]
     for index, scale in enumerate((2, 3, 2)):
         images = []
