@@ -108,6 +108,17 @@ class RankFlow(unittest.TestCase):
         a, b = canvas[:126], canvas[4:130]
         self.assertTrue(bot.same(b, a))
 
+    def test_merit_reading(self):
+        from rank_plan import merit
+        from rank_video import clean, decided
+        from collections import Counter
+        self.assertEqual(merit('812'), 812)           # under 1K is a plain number
+        self.assertEqual(merit(clean('1,35M')), merit('1.35M'))
+        self.assertEqual(clean('1O.0OK'), '10.00K')
+        self.assertEqual(decided(Counter({'1.35M': 2, '1.36M': 1})), '1.35M')
+        self.assertIsNone(decided(Counter({'1.35M': 2, '1.36M': 2})))
+        self.assertIsNone(decided(Counter({'1.35M': 1})))
+
     def test_reject_wrong_name(self):
         a, b = [m['rows'][0] for m in self.roster[:2]]
         b[:, :130] = a[:, :130]

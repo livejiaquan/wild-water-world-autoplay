@@ -120,28 +120,52 @@ def read_names(groups):
     return primary
 
 
+def clean(text):
+    """Undo common OCR slips in a merit value: spaces, comma for point, O for zero."""
+    text = text.replace(' ', '').replace(',', '.').replace('，', '.')
+    return re.sub(r'[Oo]', '0', text)
+
+
 def recognize(groups, *, names=True):
     primary = read_names(groups) if names else [''] * len(groups)
     votes = [Counter() for _ in groups]
+    reads = [[] for _ in groups]
+
+    def vote(i, image, text):
+        if is_zero(image):
+            text = '0'
+        text = clean(text)
+        reads[i].append(text)
+        try:
+            merit(text)
+        except ValueError:
+            return
+        votes[i][text] += 1
+
     for index, scale in enumerate((2, 3, 2)):
-        images = []
-        for g in groups:
-            row = g['rows'][index % len(g['rows'])]
-            score = row[75:125, 322:452]
-            images.append(score)
-        for counter, image, text in zip(votes, images, read_column(images, ('en-US',), scale)):
-            if is_zero(image):
-                text = '0'
-            try:
-                merit(text)
-            except ValueError:
-                continue
-            counter[text] += 1
-    for group, name, counter in zip(groups, primary, votes):
+        images = [g['rows'][index % len(g['rows'])][75:125, 322:452] for g in groups]
+        for i, (image, text) in enumerate(zip(images, read_column(images, ('en-US',), scale))):
+            vote(i, image, text)
+    # Batched reading can fail on one row; read the doubtful ones alone, every saved row.
+    for i, g in enumerate(groups):
+        if not decided(votes[i]):
+            for row in g['rows']:
+                image = row[75:125, 322:452]
+                for scale in (3, 4):
+                    vote(i, image, next(read_column([image], ('en-US',), scale)))
+    for group, name, counter, seen in zip(groups, primary, votes, reads):
         group['name'] = name
         group['rank'] = group['ranks'].most_common(1)[0][0]
-        reliable = len(counter) == 1 and sum(counter.values()) >= 2
-        group['score'] = next(iter(counter)) if reliable else '?'
+        group['score'] = decided(counter) or '?'
+        group['reads'] = seen
+
+
+def decided(counter):
+    """A value read at least twice and more often than any other reading."""
+    top = counter.most_common(2)
+    if top and top[0][1] >= 2 and (len(top) == 1 or top[0][1] > top[1][1]):
+        return top[0][0]
+    return None
 
 
 def report(groups, path, expected):
@@ -163,7 +187,7 @@ def report(groups, path, expected):
         summary = f'暫不建議調職，請核對資料（{error}）'
 
     print(path.name, counts, summary, target)
-    records = [{k: v for k, v in g.items() if k not in ('key', 'rows')} for g in groups]
+    records = [{k: v for k, v in g.items() if k not in ('key', 'rows', 'reads')} for g in groups]
     target.with_suffix('.json').write_text(json.dumps(records, ensure_ascii=False, indent=2))
     page = ['''<!doctype html><meta charset="utf-8"><title>聯盟職位核對</title>
 <style>

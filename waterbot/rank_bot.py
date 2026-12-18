@@ -116,8 +116,14 @@ class Game:
         self.ready()
         raw = self.io.grab(self.win)
         self.scale = self.io.img_scale(self.win, raw)
-        self.a, self.inverse = panel(raw, kind)
+        self.raw = raw
+        try:
+            self.a, self.inverse = panel(raw, kind)
+        except RuntimeError:
+            RUN.save(f'{kind}-找不到標題列-原始畫面', raw)
+            raise
         self.kind = kind
+        RUN.save(kind, self.a)
         return self.a
 
     def send(self, point, end=None):
@@ -191,15 +197,20 @@ def label(groups):
         group['name'] = f'成員 {i:02d}'
 
 
-def save_rows(groups):
-    """On a count mismatch keep each scanned row, so a split or missed member can be seen.
-    Saved under out/rank (git-ignored: the images show member names)."""
-    folder = Path(__file__).resolve().parent / 'out' / 'rank' / 'debug' / time.strftime('%Y%m%d-%H%M%S')
-    folder.mkdir(parents=True, exist_ok=True)
+def save_rows(groups, why):
+    """Every scanned row with its rank, merit and raw OCR readings, for the run bundle."""
+    if RUN.folder is None:
+        return
+    folder = RUN.folder / f'{RUN.step():03d}-名單-{why}'
+    folder.mkdir()
+    lines = []
     for i, g in enumerate(groups, 1):
         rank = next(iter(g['ranks']))
-        cv2.imwrite(str(folder / f'R{rank}-{i:02d}.png'), np.vstack(g['rows']))
-    print(f'人數不符，已把每一列存成圖片：{folder}')
+        score = g.get('score', '')
+        cv2.imwrite(str(folder / f'{i:02d}-R{rank}.png'), np.vstack(g['rows']))
+        lines.append(f"{i:02d}  R{rank}  {score:>8}  取樣 {len(g['rows'])} 張  "
+                     f"職位次數 {dict(g['ranks'])}  OCR {g.get('reads', [])}")
+    (folder / '名單.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def read_roster(game):
@@ -224,11 +235,14 @@ def read_roster(game):
     counts = Counter(next(iter(g['ranks'])) for g in groups)
     print(f'掃描 R3 {counts[3]} 人，R2 {counts[2]} 人，標題人數 {totals}')
     if counts != totals:
-        save_rows(groups)
+        save_rows(groups, '人數不符')
     require(set(totals) == {2, 3} and counts == totals and counts[3] <= 20,
             '人數不符，請確認兩段名單都已展開')
     recognize(groups, names=False)
     label(groups)
+    save_rows(groups, '讀取結果')
+    unread = [f"{g['name']}（R{g['rank']}，OCR 讀到 {g['reads']}）" for g in groups if g['score'] == '?']
+    require(not unread, '功勳讀不出來：' + '、'.join(unread))
     plan(groups, sum(totals.values()))
     return groups
 
@@ -346,26 +360,74 @@ class Tee:
         self.file.flush()
 
 
-def keep_log():
-    """Each run gets its own file in out/rank/logs (git-ignored: it holds rank and merit readings)."""
-    import sys
-    folder = Path(__file__).resolve().parent / 'out' / 'rank' / 'logs'
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / time.strftime('%Y%m%d-%H%M%S.txt')
-    file = open(path, 'a', encoding='utf-8')
-    sys.stdout = Tee(sys.stdout, file)
-    sys.stderr = Tee(sys.stderr, file)
-    print(f'紀錄檔：{path}')
+class Run:
+    """One folder per run: log, every screen the bot looked at, the roster it read.
+    Zipped at the end so it can be sent back as one file. Lives in out/rank/runs,
+    which git ignores: the pictures show member names."""
+    def __init__(self):
+        import sys
+        root = Path(__file__).resolve().parent / 'out' / 'rank' / 'runs'
+        self.folder = root / time.strftime('%Y%m%d-%H%M%S')
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.count = 0
+        log = open(self.folder / 'log.txt', 'a', encoding='utf-8')
+        sys.stdout = Tee(sys.stdout, log)
+        sys.stderr = Tee(sys.stderr, log)
+
+    def step(self):
+        self.count += 1
+        return self.count
+
+    def save(self, kind, image):
+        small = cv2.resize(image, None, fx=.7, fy=.7, interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(self.folder / f'{self.step():03d}-{kind}.jpg'), small,
+                    [cv2.IMWRITE_JPEG_QUALITY, 75])
+
+    def finish(self):
+        import shutil
+        import sys
+        for stream in (sys.stdout, sys.stderr):
+            stream.flush()
+        archive = shutil.make_archive(str(self.folder), 'zip', self.folder)
+        print(f'完整紀錄（含畫面）：{archive}')
+
+
+class NoRun:
+    folder = None
+
+    def save(self, *_):
+        pass
+
+    def step(self):
+        return 0
+
+
+RUN = NoRun()          # tests and imports record nothing
 
 
 if __name__ == '__main__':
+    import traceback
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='實際變更職位')
     args = parser.parse_args()
-    keep_log()
+    RUN = Run()
     print(time.strftime('%Y-%m-%d %H:%M:%S'), '實際調職' if args.apply else '只掃描')
+    code = 0
+    game = None
     try:
-        run(Game(), args.apply)
+        game = Game()
+        print(f"遊戲視窗 {game.win['w']}×{game.win['h']}")
+        run(game, args.apply)
     except (RuntimeError, ValueError) as error:
+        traceback.print_exc()
         print(f'停止調職：{error}')
-        raise SystemExit(1)
+        code = 1
+    except Exception as error:
+        traceback.print_exc()
+        print(f'停止調職：程式錯誤 {type(error).__name__}: {error}')
+        code = 1
+    finally:
+        if code and game is not None and getattr(game, 'raw', None) is not None:
+            RUN.save('停下時的原始畫面', game.raw)
+        RUN.finish()
+    raise SystemExit(code)

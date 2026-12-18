@@ -3,8 +3,8 @@ import re
 
 
 def merit(text):
-    if text == "0":
-        return 0
+    if re.fullmatch(r"[0-9]{1,3}", text):
+        return int(text)          # under 1K the game shows a plain number
     match = re.fullmatch(r"([0-9]{1,3})\.([0-9]{2})([KM])", text)
     if not match:
         raise ValueError(text)
