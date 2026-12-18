@@ -17,8 +17,9 @@ echo "  1  只看不點：開工前自檢，確認程式看得懂畫面、不會
 echo "  2  試跑：會點棋子和訂單來認東西，說它下一步想做什麼，但不合成、不生產"
 echo "  3  正式跑：交單、合成、生產，體力用完會通知"
 echo "  4  只合成和交單，不點生產器（不花體力）"
+echo "  5  正式跑（遊戲裡開了「自動合成棋子」）：只點生產器、讓遊戲自己合，不拖曳"
 echo
-read -r -p "選哪一個（1–4）：" pick
+read -r -p "選哪一個（1–5）：" pick
 echo
 case "$pick" in
     1) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --look
@@ -26,6 +27,7 @@ case "$pick" in
     2) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --dry-run ;;
     3) ./waterbot/.venv/bin/python waterbot/workshop_bot.py ;;
     4) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --no-generate ;;
+    5) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --auto-merge ;;
     *) echo "沒有這個選項。" ;;
 esac
 

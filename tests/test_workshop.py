@@ -586,6 +586,8 @@ class FakeGame:
         self.swipes = 0
         self.buy_free_label = False  # 「購買體力」視窗上有「免費」兩個字，但點了沒用
         self.lost_tray_taps = 0     # 接下來幾次點托盤上的東西，遊戲沒收到（不跳圖鑑）
+        self.auto_merge = False     # 遊戲開了「自動合成棋子」：一樣的兩個一碰面就合掉
+        self.auto_submit = False    # 遊戲開了「自動提交需求」：湊齊的單自己交掉
 
     # ---- 畫面
     def order_pos(self, i):
@@ -826,6 +828,10 @@ class FakeGame:
             self.board[spot] = self.gen_output or (wd.chain_names(chain)[0], 1)
             self.energy -= 1
             self.events.append("produce")
+            if self.auto_merge:
+                self.cascade(spot)
+            if self.auto_submit:
+                self.submit_ready()
             if k.chain in wd.USES and self.filter_uses:     # 會用完的生產器
                 self.filter_left[rc] = self.filter_left.get(rc, self.filter_uses) - 1
                 if self.filter_left[rc] <= 0:
@@ -841,6 +847,35 @@ class FakeGame:
             if spot:
                 self.board[spot] = ("一枚家園幣", 1)
                 self.events.append("box")
+
+    def cascade(self, rc):
+        """自動合成：新東西跟棋盤上一樣的合起來，結果留在原本那一格，一路往上合。"""
+        while rc in self.board:
+            v = self.board[rc]
+            k = wd.lookup(*v)
+            if k is None or k.kind == "gen" or k.is_max:
+                return
+            twin = next((o for o, w in self.board.items()
+                         if o != rc and w == v and o not in self.webs), None)
+            if twin is None:
+                return
+            del self.board[rc]
+            self.board[twin] = (wd.chain_names(k.chain)[v[1]], v[1] + 1)
+            self.events.append(f"auto {self.board[twin][0]}")
+            rc = twin
+
+    def submit_ready(self):
+        """自動提交：湊齊的單直接交掉（東西從棋盤上拿走、後面的單補上來）。"""
+        for i, o in enumerate(list(self.orders)):
+            if self.done(o):
+                for need in o[1]:
+                    rc = next(rc for rc, v in self.board.items() if v == need and rc not in self.webs)
+                    del self.board[rc]
+                self.orders.pop(i)
+                if self.later:
+                    self.orders.append(self.later.pop(0))
+                self.events.append(f"auto-deliver+{o[0]}")
+                return
 
     def nearest_empty(self, rc):
         free = [(abs(r - rc[0]) + abs(c - rc[1]), (r, c)) for r in range(W.ROWS)
@@ -1535,6 +1570,68 @@ try:
 finally:
     W.bar_shift = _old_bs
 check("對不起來之後訂單列回到最左邊", ("滑完對不起來" in log, game.scroll), (True, 0.0))
+
+print("\n── 官方自動合成模式（--auto-merge）：只點生產器，不拖曳 ──")
+
+
+def _auto(ps, orders, keep=None, energy=100):
+    pcs = {p.rc: p for p in ps}
+    return P.plan_auto(pcs, [rc for rc in _all if rc not in pcs], orders, energy, keep=keep)
+
+
+check("二進位：0 個單位要 4、5 級 → 加到 24", P._target_units(0, [4, 5]), 24)
+check("二進位：已經有 7 個（1、2、3 級）要 4 級 → 加到 8", P._target_units(7, [4]), 8)
+check("二進位：有 19 個（5、2、1 級）要 4 級 → 加到 24", P._target_units(19, [4]), 24)
+_g = _pc((4, 3), "魚桶", 4)
+_a = _auto([_g, _pc((0, 0), "魚餅", 3)], [_od(30, ("魚丸", 4))])
+check("缺魚丸、棋盤有魚餅：點魚桶生產", (_a.kind, _a.at, _a.detail.get("generate")),
+      ("tap", (4, 3), True))
+_a = _auto([_g, _pc((0, 0), "魚丸", 4)], [_od(30, ("魚丸", 4))])
+check("要的都有了：等遊戲交單，不再點", (_a.kind, _a.detail.get("ready")), ("wait", True))
+_a = _auto([_g, _pc((0, 0), "魚丸", 4)], [_od(30, ("魚丸", 4), ("魚丸", 4))])
+check("同一張單要兩個一樣的：做不到，停下來說", (_a.kind, _a.detail.get("blocked")), ("stop", True))
+_o1, _o2 = _od(40, ("魚丸", 4)), _od(20, ("生魚片", 2))
+_a = _auto([_g], [_o1, _o2])
+check("沒在做的單：挑 CP 高的（+20 只要 2 下）", _a.order is _o2, True)
+_a = _auto([_g], [_o1, _o2], keep=P.order_sig(_o1))
+check("正在做的那張做得出來就繼續做，不換", _a.order is _o1, True)
+check("只合成交單的走法沒動：同樣的棋盤舊模式還是會拖", _plan(
+    [_g, _pc((0, 0), "魚", 1), _pc((0, 1), "魚", 1)], [_od(30, ("生魚片", 2))]).kind, "drag")
+
+# 假遊戲：遊戲開了自動合成和自動提交
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)]), (20, [("魚餅", 3)])], energy=20,
+                selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+log = run(game, "--auto-merge")
+check("自動合成＋自動提交：兩張單都交了", sorted(e for e in game.events if "deliver" in e),
+      ["auto-deliver+20", "auto-deliver+30"])
+check("自動合成＋自動提交：一次都沒拖曳", game.drags, 0)
+check("自動合成＋自動提交：體力剛好花 12（4 + 8，沒有合過頭）", 20 - game.energy, 12)
+check("自動合成＋自動提交：程式知道交了兩張、拿到 50", ("交了 2 張單，拿到 50 家園幣" in log), True)
+check("自動合成＋自動提交：沒有亂點", game.bad, [])
+
+# 自動合成開著、自動提交沒開：湊齊了程式自己按完成
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)])], energy=12, selected=(4, 3))
+game.auto_merge = True
+log = run(game, "--auto-merge")
+check("只開自動合成：湊齊了自己按完成", [e for e in game.events if "deliver" in e], ["deliver+30"])
+check("只開自動合成：一次都沒拖曳", game.drags, 0)
+
+# 選了自動合成模式，遊戲卻沒開：一樣的東西一直沒合起來就停下來說
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)])], energy=20, selected=(4, 3))
+log = run(game, "--auto-merge")
+check("遊戲沒開自動合成：停下來叫她去開", "自動合成棋子" in reason(log), True)
+check("遊戲沒開自動合成：最多白花 3 點體力", 20 - game.energy <= 3, True)
+check("遊戲沒開自動合成：沒有拖曳", game.drags, 0)
+
+# 要兩個一樣的單（圖鑑只看得出要什麼，看不出要幾個）：湊了一個沒交，就知道要兩個，停下來說
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(50, [("魚丸", 4), ("魚丸", 4)])], energy=20,
+                selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+log = run(game, "--auto-merge")
+check("要兩個一樣的：湊一個沒交就停下來說做不到", ("應該是要兩個" in log, "兩個一樣的" in reason(log)),
+      (True, True))
+check("要兩個一樣的：只花了做一個的體力", 20 - game.energy, 8)
 
 print()
 if fails:

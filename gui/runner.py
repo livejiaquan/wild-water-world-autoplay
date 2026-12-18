@@ -108,8 +108,10 @@ class Runner:
             cmd.append("--dry-run")
         self._spawn("siege", cmd, WATERBOT)
 
-    def start_workshop(self, mode="run"):
+    def start_workshop(self, mode="run", auto_merge=False):
         cmd = [self.python, "-u", "workshop_bot.py"] + WORKSHOP_FLAGS[mode]
+        if auto_merge and mode in ("dry", "run"):
+            cmd.append("--auto-merge")      # 遊戲開了自動合成：只點生產器，不拖曳
         self._spawn("workshop", cmd, WATERBOT)
 
     def start_rank(self, apply=False):

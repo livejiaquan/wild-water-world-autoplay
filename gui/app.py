@@ -316,6 +316,9 @@ class App:
                                 wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
         self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
+        self.ws_auto = tk.BooleanVar(value=bool(load_settings().get("ws_auto_merge", False)))
+        Toggle(f, "遊戲開了自動合成：只點生產器，不拖曳",
+               self.ws_auto).pack(anchor="w", pady=(6, 0))
 
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["rank"] = f
@@ -672,7 +675,8 @@ class App:
             if tab == "rank":
                 self.run.start_rank(apply=not self.rank_preview.get())
             elif tab == "workshop":
-                self.run.start_workshop(self.ws_mode)
+                save_settings(dict(load_settings(), ws_auto_merge=self.ws_auto.get()))
+                self.run.start_workshop(self.ws_mode, auto_merge=self.ws_auto.get())
                 self.ws_running = self.ws_mode
                 self.show_pins(clear=True)
             elif tab == "stage":

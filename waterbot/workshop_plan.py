@@ -531,3 +531,193 @@ def _space_merge(items, orders, reserved, wood):
         _, a, b = best
         return Act("drag", f"騰空間：{a.name}({a.level}) 兩個合成", at=a.rc, to=b.rc)
     return None
+
+
+# ---------------------------------------------------------------- 官方自動合成模式
+# 遊戲 12/17 的更新：月卡加上累計交 20 張單，工坊可以打開「自動合成棋子」「自動提交需求」。
+# 開著的時候，兩個一樣的東西一碰面就會自己合掉（她 IMG_3190 的錄影：生出來的魚不到 1 秒
+# 就一路合成香煎魚排，打了勾、訂單要的魚丸也會照合）。所以這個模式不拖曳，只決定點哪一台
+# 生產器、什麼時候停手；一次只做一張單，湊齊了就等遊戲交單（或按「完成」），再做下一張。
+#
+# 同一條鏈的東西，棋盤上每一級最多一個，就像二進位：總共 T 個 1 級單位，
+# 第 L 級在不在 = T 的第 L-1 位是不是 1。要湊出訂單要的那幾級，就是把 T 加到
+# 「那幾位都是 1」的最小值，要點幾下就看差多少。
+
+def order_sig(o):
+    """用獎勵和內容認同一張單（訂單列會自己捲動，位置靠不住）。"""
+    return (o.reward, tuple(sorted((wd.norm(n.name), n.level) for n in o.needs)))
+
+
+def _chain_on_board(items, chain):
+    """棋盤上這條鏈（蜘蛛網底下的不算）：(總共幾個 1 級單位, {等級: 幾個})。"""
+    t, levels = 0, {}
+    for p in items.values():
+        k = p.kind
+        if k.chain == chain and not p.web:
+            t += wd.units(k.level)
+            levels[k.level] = levels.get(k.level, 0) + 1
+    return t, levels
+
+
+def _target_units(t0, need_levels):
+    """總共 t0 個單位，要湊出 need_levels 這幾級（每級一個），至少要加到幾個單位。"""
+    mask = sum(wd.units(lv) for lv in need_levels)
+    top = wd.units(max(need_levels)) * 2
+    high, low = t0 - t0 % top, t0 % top
+    for t in range(low, top):
+        if t & mask == mask:
+            return high + t
+    return high + top + mask
+
+
+def auto_missing(order, items):
+    """開著自動合成，這張單還缺什麼：{鏈: 還要幾個 1 級單位}，齊了是 {}。
+
+    做不到回傳 None：要的東西表上查不到，或同一張單要兩個一樣的（兩個一樣的一碰面就合掉，
+    棋盤上留不住）。
+    """
+    by_chain = {}
+    for n in order.needs:
+        if n.kind is None:
+            return None
+        by_chain.setdefault(n.kind.chain, []).append(n.kind.level)
+    miss = {}
+    for chain, lvs in by_chain.items():
+        if len(set(lvs)) < len(lvs):
+            return None
+        t0, have = _chain_on_board(items, chain)
+        if all(have.get(lv) for lv in lvs):
+            continue
+        miss[chain] = _target_units(t0, lvs) - t0
+    return miss
+
+
+def _auto_source(chain, gk):
+    """點哪一台生產器做這條鏈：(格子, 每點一下平均幾個單位)。沒有能做的回傳 None。
+
+    水這種要靠會用完的生產器（海水過濾器）的，棋盤上沒有那台就先點它的原料（玻璃），
+    自動合成會把玻璃一路合成過濾器。
+    """
+    src = best_generator(chain, gk)
+    if src is None:
+        made = wd.consumable_for(chain)
+        if not made:
+            return None
+        src = best_generator(made[0], gk)
+        if src is None:
+            return None
+        g = gk[src[0]]
+        return src[0], wd.rate(g.chain, g.level, made[0]) / wd.units(made[1])
+    g = gk[src[0]]
+    return src[0], wd.rate(g.chain, g.level, chain)
+
+
+def auto_cost(order, items, gens):
+    """這張單還要點幾下生產器（同一台生產器順便掉的算一起）。做不到回傳 None。"""
+    miss = auto_missing(order, items)
+    if miss is None:
+        return None
+    gk = {p.rc: p.kind for p in gens if p.kind is not None and not p.web}
+    taps = {}
+    for chain, n in miss.items():
+        src = _auto_source(chain, gk)
+        if src is None or src[1] <= 0:
+            return None
+        taps[src[0]] = max(taps.get(src[0], 0.0), n / src[1])
+    return sum(taps.values())
+
+
+def rank_auto(orders, items, gens, keep=None):
+    """訂單的先後順序：[(cp, 還要點幾下或 None, 訂單)]。
+
+    已經湊齊的排最前面（等交單）；正在做的那張（keep）做得出來就繼續做，不換來換去
+    （換了的話，前一張做到一半的東西會被下一張的生產合掉）；其他照 CP 值。
+    """
+    out = []
+    for o in orders:
+        c = auto_cost(o, items, gens)
+        cp = 0.0 if c is None else o.reward / max(c, 0.5)
+        out.append((cp, c, o))
+    out.sort(key=lambda t: (t[1] is None, t[1] != 0,
+                            keep is None or order_sig(t[2]) != keep, -t[0]))
+    return out
+
+
+def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_waiting=False,
+              can_generate=True, selected=None, nouse=(), keep=None):
+    """官方自動合成模式的下一個動作。不拖曳棋子（放倉庫除外）。keep：正在做的那張單（order_sig）。"""
+    free = len(empties)
+    items = items_of(pieces)
+    gens = [p for p in pieces.values() if p.gen and p.kind is not None]
+
+    # 1. 能交的單：按「完成」（遊戲的自動提交先交掉的話，這顆按鈕就不會出現）
+    for o in orders:
+        if o.done_at:
+            return Act("tap", f"訂單 +{o.reward} 可以交了，按完成", at=o.done_at, order=o)
+
+    ranked = rank_auto(orders, items, gens, keep)
+    target = ranked[0] if ranked and ranked[0][1] is not None else None
+    # 這張單用到的棋子：不准用掉、不准放倉庫
+    reserved = set()
+    if target:
+        for n in target[2].needs:
+            for p in items.values():
+                if p.key == (n.kind.chain, n.kind.level) and not p.web:
+                    reserved.add(p.rc)
+                    break
+
+    # 2. 家園幣合到 5 級就收；終極體力瓶體力低才用（自動合成會幫忙合上去）
+    for p in items.values():
+        k = p.kind
+        if not p.movable or p.rc in reserved or p.rc in nouse:
+            continue
+        if k.chain == "家園幣" and k.is_max:
+            return Act("use", "一堆家園幣，點兩下收進帳", at=p.rc)
+        if k.chain == "體力瓶" and k.is_max and energy is not None \
+                and energy < BOTTLE_USE_BELOW:
+            return Act("use", f"體力剩 {energy}，用終極體力瓶", at=p.rc)
+
+    # 3. 湊齊了：等遊戲自動交單（看不到的單，主迴圈會滑過去）
+    if target and target[1] == 0:
+        o = target[2]
+        return Act("wait", f"訂單 +{o.reward} 要的東西都有了，等遊戲交單", order=o,
+                   detail={"ready": True})
+
+    # 4. 獎勵區、箱子：不花體力
+    if reward_waiting and free > MIN_FREE:
+        return Act("reward", "獎勵區有東西，拿到棋盤上")
+    if free > MIN_FREE:
+        for p in items.values():
+            if p.kind.kind == "box" and p.movable and p.rc not in reserved:
+                return Act("use", f"點{p.name}拿東西（不花體力）", at=p.rc)
+
+    # 5. 生產：一直點同一張單缺的東西的生產器，點到要的等級出現為止
+    if target and can_generate:
+        cp, cost, o = target
+        miss = auto_missing(o, items)
+        gk = {p.rc: p.kind for p in gens if not p.web}
+        chain = next(iter(miss))
+        src = _auto_source(chain, gk)[0]
+        if free < MIN_FREE:
+            if not warehouse_full:
+                victim = _store_candidate(items, orders, reserved)
+                if victim:
+                    return Act("store", f"棋盤快滿了，把用不到的 {victim.name} 放進倉庫",
+                               at=victim.rc)
+            return Act("stop", "棋盤滿了、倉庫也滿了，要丟東西才能繼續，等你決定",
+                       detail={"need_discard": True})
+        if energy is not None and energy < 1:
+            return Act("stop", "體力用完了", at=src, detail={"energy": True})
+        want = "、".join(f"{n.name}（{n.level}級）" for n in o.needs
+                        if n.kind.chain in miss)
+        return Act("tap", f"點 {pieces[src].name} 生產（訂單 +{o.reward} 還差 {want}，"
+                          f"大約還要點 {cost:.0f} 下）",
+                   at=src, order=o, detail={"generate": True, "double": selected != src})
+
+    if not orders:
+        return Act("wait", "看不到訂單")
+    if target is None:
+        return Act("stop", "訂單要的東西都做不出來（棋盤上沒有能生它的生產器，"
+                           "或同一張單要兩個一樣的，自動合成開著留不住）",
+                   detail={"blocked": True})
+    return Act("wait", "沒事可做")
