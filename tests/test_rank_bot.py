@@ -102,6 +102,12 @@ class RankFlow(unittest.TestCase):
         self.assertEqual([r['name'] for r in result], ['成員 01', '成員 02'])
         self.assertEqual([r['score'] for r in result], ['1.41M', '1.42M'])
 
+    def test_shifted_row_is_same_member(self):
+        # The same row cropped a few pixels lower must not count as a new member.
+        canvas = np.random.default_rng(7).integers(0, 255, (140, 554, 3), np.uint8)
+        a, b = canvas[:126], canvas[4:130]
+        self.assertTrue(bot.same(b, a))
+
     def test_reject_wrong_name(self):
         a, b = [m['rows'][0] for m in self.roster[:2]]
         b[:, :130] = a[:, :130]

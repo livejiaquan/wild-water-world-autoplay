@@ -43,12 +43,16 @@ def similarity(search, pattern):
 
 def same(row, reference):
     # Compare rendered names, not OCR spelling. Avatar is a second identity check.
+    # Rows are located a few pixels differently from scan to scan, so compare the
+    # avatar after aligning it: unaligned, one detailed avatar measured 54 against
+    # itself in the recording and the member was counted twice (R3 21/20).
+    # Recording: same member <= 14.1 aligned; shared avatars are told apart by name.
     avatar = row[15:110, 15:110]
-    other = reference[15:110, 15:110]
-    if cv2.absdiff(avatar, other).mean() > 48:
+    inner = reference[26:100, 26:100]
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(avatar, inner, cv2.TM_CCOEFF_NORMED))
+    if score <= .78 or cv2.absdiff(avatar[y:y+74, x:x+74], inner).mean() > 30:
         return False
-    return (similarity(row[:48, 130:], reference[10:36, 136:545]) > .91 and
-            similarity(avatar, reference[26:100, 26:100]) > .78)
+    return similarity(row[:48, 130:], reference[10:36, 136:545]) > .91
 
 
 def checked(a, x, y):
@@ -187,6 +191,17 @@ def label(groups):
         group['name'] = f'成員 {i:02d}'
 
 
+def save_rows(groups):
+    """On a count mismatch keep each scanned row, so a split or missed member can be seen.
+    Saved under out/rank (git-ignored: the images show member names)."""
+    folder = Path(__file__).resolve().parent / 'out' / 'rank' / 'debug' / time.strftime('%Y%m%d-%H%M%S')
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, g in enumerate(groups, 1):
+        rank = next(iter(g['ranks']))
+        cv2.imwrite(str(folder / f'R{rank}-{i:02d}.png'), np.vstack(g['rows']))
+    print(f'人數不符，已把每一列存成圖片：{folder}')
+
+
 def read_roster(game):
     from ocr import ocr
     totals, groups = {}, []
@@ -208,6 +223,8 @@ def read_roster(game):
                     hits[0]['rows'].append(row)
     counts = Counter(next(iter(g['ranks'])) for g in groups)
     print(f'掃描 R3 {counts[3]} 人，R2 {counts[2]} 人，標題人數 {totals}')
+    if counts != totals:
+        save_rows(groups)
     require(set(totals) == {2, 3} and counts == totals and counts[3] <= 20,
             '人數不符，請確認兩段名單都已展開')
     recognize(groups, names=False)
