@@ -18,16 +18,21 @@ def spans(mask):
     return zip(edges[::2], edges[1::2])
 
 
-def visible_rows(frame):
-    # Reference coordinates in the portrait screen recording.
-    a = cv2.resize(frame, (1004, 1440))
+def sections(a):
+    """Position and badge of each section header in reference coordinates."""
     pale = a[:, [141, 695]].min(axis=2) > 193
-    ranks = []
     for y, end in spans(pale[:, 1] & pale[:, 0]):
         if 540 <= y and 43 <= end-y <= 60:
             b, g, r = a[y+33:y+40, 161:173].mean(axis=(0, 1))
-            if b > g + 35:
-                ranks.append((y, 3 if r > g else 2))
+            if g > b + 30:
+                yield int(y), 1
+            elif b > g + 22:
+                yield int(y), 3 if r > g else 2
+
+
+def located_rows(a):
+    ranks = list(sections(a))
+    pale = a[:, [141, 695]].min(axis=2) > 193
     for y, end in spans(pale[:, 1]):
         if y < 600 or end > 1335 or not 120 <= end-y <= 133:
             continue
@@ -35,7 +40,14 @@ def visible_rows(frame):
             continue
         b, g, r = a[y+78, 735].astype(int)
         if b-r > 100:
-            yield next(k for t, k in reversed(ranks) if t < y), a[y:y+126, 156:710].copy()
+            rank = next(k for t, k in reversed(ranks) if t < y)
+            if rank in (2, 3):
+                yield rank, int(y), a[y:y+126, 156:710].copy()
+
+
+def visible_rows(frame):
+    for rank, _, row in located_rows(cv2.resize(frame, (1004, 1440))):
+        yield rank, row
 
 
 def scan(path, rate=5):

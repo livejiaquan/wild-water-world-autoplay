@@ -23,7 +23,7 @@ WATERBOT = os.path.join(ROOT, "waterbot")
 STOP_FILE = os.path.join(WATERBOT, "STOP")
 PAUSE_FILE = os.path.join(WATERBOT, "PAUSE")
 
-TASKS = ("stage", "siege", "workshop")      # 可以暫停、認得 STOP 檔的工作
+TASKS = ("stage", "siege", "workshop", "rank")      # 可以暫停、認得 STOP 檔的工作
 # 工坊的四種跑法 → workshop_bot.py 的參數（跟 終端機版-工坊.command 的 1–4 一樣）
 WORKSHOP_FLAGS = {"look": ["--look"], "dry": ["--dry-run"], "run": [],
                   "nogen": ["--no-generate"]}
@@ -111,6 +111,12 @@ class Runner:
     def start_workshop(self, mode="run"):
         cmd = [self.python, "-u", "workshop_bot.py"] + WORKSHOP_FLAGS[mode]
         self._spawn("workshop", cmd, WATERBOT)
+
+    def start_rank(self, apply=False):
+        cmd = [self.python, "-u", "rank_bot.py"]
+        if apply:
+            cmd.append("--apply")
+        self._spawn("rank", cmd, WATERBOT)
 
     def start_check(self):
         self._spawn("check", [self.python, "-u", "bot.py", "--check"], WATERBOT)

@@ -56,9 +56,9 @@ WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較�
 LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
 WINDOW_TITLE = "刷關・城戰・工坊 控制台"
 
-TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊",
+TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊", "rank": "調職",
               "check": "檢查環境", "update": "更新程式"}
-MODES = ("stage", "siege", "workshop", "records", "notify")
+MODES = ("stage", "siege", "workshop", "rank", "records", "notify")
 PAGES = ("records", "notify")      # 只是看或設定的分頁，沒有東西可以「開始」
 # 工坊的四種跑法：(runner 用的代號, 按鈕上的字, 選到時下面的說明)
 WS_MODES = (
@@ -75,7 +75,7 @@ MAX_LOG_LINES = 3000
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
 
 
-def find_game():
+def find_game(owner_only=False):
     """找遊戲視窗，回傳 (找到沒, 說明)。跟刷關程式用同一份名稱清單，但排除自己。"""
     try:
         from bot import APP_HINTS
@@ -86,7 +86,8 @@ def find_game():
     for w in find_windows(min_size=300):
         if w["pid"] == os.getpid():
             continue
-        if any(h in (w["owner"] + " " + w["title"]).lower() for h in hints):
+        label = w["owner"] if owner_only else w["owner"] + " " + w["title"]
+        if any(h in label.lower() for h in hints):
             return True, f"已連上遊戲視窗  {w['w']}×{w['h']}"
     return False, "沒看到遊戲視窗，請先打開遊戲（不要縮到最小）"
 
@@ -205,7 +206,7 @@ class App:
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "紀錄", "通知"], self.select_mode,
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "調職", "紀錄", "通知"], self.select_mode,
                              width=LEFT_W, height=40)
         self.seg.pack(anchor="w", pady=(12, 12))
 
@@ -315,6 +316,18 @@ class App:
                                 wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
         self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
+
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["rank"] = f
+        tk.Label(f, text="聯盟調職", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
+        tk.Label(f, text="打開成員列表，展開 R3、R2，讓遊戲視窗完整露出。"
+                         "依右側功勳選出 20 人，同分保留原職。每次按開始只跑一輪。",
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(6, 10))
+        self.rank_preview = tk.BooleanVar(value=False)
+        Toggle(f, "只掃描並列出建議，不變更職位", self.rank_preview).pack(anchor="w")
+        tk.Label(f, text="未開啟「只掃描」時，按開始就會先降再升。", bg=CARD,
+                 fg=AMBER, font=font(13)).pack(anchor="w", pady=(8, 0))
 
         self._build_notify_page()
 
@@ -656,7 +669,9 @@ class App:
             return
         tab = self.mode
         try:
-            if tab == "workshop":
+            if tab == "rank":
+                self.run.start_rank(apply=not self.rank_preview.get())
+            elif tab == "workshop":
                 self.run.start_workshop(self.ws_mode)
                 self.ws_running = self.ws_mode
                 self.show_pins(clear=True)
@@ -771,7 +786,7 @@ class App:
         self.refresh_records(force=True)
 
     def show_game(self):
-        found, text = find_game()
+        found, text = find_game(owner_only=self.mode == "rank")
         color = GREEN if found else RED
         if not found and self.mode == "stage" and self.stage_auto.get():
             text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER     # 只有刷關會幫忙開遊戲
