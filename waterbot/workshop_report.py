@@ -1,7 +1,8 @@
 """每次執行都留紀錄：做每個動作前的畫面、出問題的截圖、這次的 run.log。
 
-收工時打包成一個 zip 放在 out/workshop/紀錄/，只留最近 KEEP 次（舊的自動刪掉）；
-出問題停下來的那次，同一個 zip 另外放一份到桌面，方便她 AirDrop 過來。
+收工時打包成一個 zip 放在 out/workshop/紀錄/，只留最近 KEEP 次（舊的自動刪掉）。
+不放桌面（每次一個會越堆越多）；出問題停下來的那次，在 Finder 裡把那個 zip 選起來，
+方便她直接 AirDrop 過來。
 打開就知道是哪一種問題、當時畫面長怎樣、程式在想什麼，沒出問題的那幾次也能回頭查。
 只截遊戲視窗（跟程式平常看的是同一張），不會拍到桌面或其他 App。
 
@@ -40,9 +41,9 @@ KINDS = {
 PER_KIND = 10       # 每種最多存幾張（一整晚出同一個錯不要塞爆硬碟）
 GAP = 5.0           # 同一種至少隔幾秒才再存
 PNG_FIRST = 3       # 每種前幾張存 PNG（顏色、細節不失真），之後存 JPEG 省空間
-PACK_DIR = os.path.expanduser("~/Desktop")
-REVEAL = True       # 打包完在 Finder 裡選起來，方便直接 AirDrop
-KEEP = 6            # 紀錄資料夾留最近幾次的 zip（每次執行一個）
+REVEAL = True       # 出問題時在 Finder 裡把 zip 選起來，方便直接 AirDrop
+KEEP = 30           # 紀錄資料夾留最近幾次的 zip（每次執行一個）
+WORK_KEEP = 3       # 回報/ 底下沒打包的工作資料夾留幾個（內容 zip 裡都有）
 FRAME_W = 640       # 畫面紀錄縮到多寬（像素）
 FRAME_Q = 70        # 畫面紀錄的 JPEG 品質
 
@@ -136,8 +137,7 @@ class Report:
     def finish(self, reason, stats, always=False):
         """寫摘要、附上這次的紀錄，打包成 zip 存進紀錄資料夾（只留最近 KEEP 次）。
 
-        出了問題（存過問題截圖）或 always，同一個 zip 再放一份到桌面，回傳桌面那份的路徑；
-        沒有就回傳 None。"""
+        出了問題（存過問題截圖）或 always，在 Finder 裡把它選起來並回傳路徑；沒有就回傳 None。"""
         os.makedirs(self.dir, exist_ok=True)
         took = datetime.now() - self.started
         lines = [f"開始：{self.started:%Y-%m-%d %H:%M:%S}",
@@ -161,7 +161,12 @@ class Report:
         self.prune()
         if not self.count and not always:
             return None
-        return self.pack()
+        if REVEAL:
+            try:
+                subprocess.run(["open", "-R", self.kept], capture_output=True, timeout=5)
+            except Exception:       # noqa: BLE001 — 打不開 Finder 不影響
+                pass
+        return self.kept
 
     def _zip(self, dest):
         base = os.path.dirname(self.dir)
@@ -172,7 +177,7 @@ class Report:
                     z.write(p, os.path.relpath(p, base))
 
     def prune(self):
-        """紀錄資料夾只留最近 KEEP 個 zip；回報底下的工作資料夾也只留最近 KEEP 個。"""
+        """紀錄資料夾只留最近 KEEP 個 zip；回報底下的工作資料夾只留最近 WORK_KEEP 個。"""
         def age(folder, f):                 # 照存的先後排（同一秒的也分得出來）
             return os.stat(os.path.join(folder, f)).st_mtime_ns, f
         zips = sorted((f for f in os.listdir(self.keep_dir)
@@ -186,20 +191,7 @@ class Report:
         root = os.path.dirname(self.dir)
         dirs = sorted((d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))),
                       key=lambda d: age(root, d))
-        for d in dirs[:-KEEP]:
+        for d in dirs[:-WORK_KEEP]:
             if os.path.join(root, d) != self.dir:
                 shutil.rmtree(os.path.join(root, d), ignore_errors=True)
 
-    def pack(self):
-        os.makedirs(PACK_DIR, exist_ok=True)
-        dest = os.path.join(PACK_DIR, f"工坊回報_{os.path.basename(self.dir)}.zip")
-        if self.kept and os.path.exists(self.kept):
-            shutil.copyfile(self.kept, dest)
-        else:
-            self._zip(dest)
-        if REVEAL:
-            try:
-                subprocess.run(["open", "-R", dest], capture_output=True, timeout=5)
-            except Exception:       # noqa: BLE001 — 打不開 Finder 不影響
-                pass
-        return dest

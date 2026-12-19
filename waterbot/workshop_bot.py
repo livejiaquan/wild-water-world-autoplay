@@ -24,7 +24,7 @@
     棋盤位置要通過自檢（倉庫鈕、訂單、格子大小、外圍顏色互相對得上）；
     要點的地方不能在刪除鈕、家園鈕、最上面的鑽石列；
     視窗沒有被移動、沒有被蓋住、沒有超出螢幕；人正在用滑鼠就先等。
-出問題的畫面照種類存起來，收工時打包成 zip 放桌面（workshop_report.py）。
+每一步的畫面和出問題的截圖存起來，收工時打包成 zip 放 out/workshop/紀錄（留最近 30 次，workshop_report.py）。
 """
 import argparse
 import json
@@ -57,6 +57,7 @@ RECORD_HEAD = (pad("時間", 20) + pad("花的體力", 12) + pad("交單", 10) +
                + "每點體力換幾個\n", "-" * 68 + "\n")
 RATES_FILE = "生產紀錄.json"     # 放在 OUT 裡：每種生產器實際生出什麼（估體力用，越跑越準）
 DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停（體力在白花）
+KNOWN_MAX = 40          # 用托盤樣子記住的訂單最多幾筆
 SCAN_RETRY = 60         # 滑訂單列被打斷 3 次、或有單沒讀完整：隔幾秒再滑一次（不放棄）
 PARTIAL_RESCANS = 2     # 為了沒讀完整的單最多重滑幾次（之後等交單再說）
 BAR_SHOTS = 12          # 每次執行最多存幾張滑訂單列的截圖
@@ -105,6 +106,7 @@ AUTO_SETTLE = 3.0       # 生產完最多等幾秒讓遊戲自己合完（她的
 AUTO_STEP = 0.3         # 等的時候隔多久看一次棋盤
 AUTO_DUP_STOP = 2       # 連續幾次生出來的東西旁邊有一樣的卻沒被合掉，就當成遊戲沒開自動合成
 AUTO_NEED_TWO = 30      # 東西都有了卻一直沒交，幾秒後才當成「要兩個一樣的」（遊戲自動交單可能有延遲）
+BATCH_GAP = 0.6         # 連點生產器，每下之間隔幾秒（讓生出來的東西飛到位）
 AUTO_TAPS_EXTRA = 10    # 一張單點的次數超過 max(估的 3 倍, 估的 + 這個) 還做不出來就先跳過
 
 running = True
@@ -223,6 +225,8 @@ class Bot:
         self.ledger = None        # {鏈: 總單位數}：上一次棋盤全部認得時
         self.bar_before = None    # 那時候的訂單列（order_sig 的 Counter）
         self.pending = None       # 有單被交掉、等重掃：(重掃前的訂單列, 當時掃過幾次)
+        self.expect_done = False  # 剛剛連點的那幾下應該會把正在做的單做完
+        self.merge_ok = False     # 親眼看過生出來的東西被遊戲自動合掉：之後才連點（沒開的話不白花）
         self.scans = 0            # 完整掃過訂單列幾次
         self.stall_t = {}         # 自動合成模式：訂單 key -> 從什麼時候開始「東西都有了卻沒交」
         self.report = report      # 出問題時截圖分類存起來（workshop_report.Report）
@@ -253,6 +257,9 @@ class Bot:
         self.selected = None      # 目前選取的格子（再點一次生產器就會生產！）
         self.sel_known = False    # selected 是確認過的，還是猜的
         self.orders_seen = {}     # 訂單的 key -> needs
+        # 讀過的單也用「獎勵 + 托盤的樣子」記：訂單列每次滑回來位置都差半格左右，只靠位置認的話
+        # 同一張單會被當成新的，一直重點（她 12/20 那次一張單讀了 4、5 遍，每遍十幾秒）
+        self.known = []           # [(獎勵, 托盤縮圖, needs)]
         self.scan_retry_at = None # 什麼時候再滑一次訂單列（被打斷、或有單沒讀完整）
         self.partial_rescans = 0  # 為了沒讀完整的單重滑了幾次（交單後歸零）
         self.partial = set()      # 有位置沒讀成、還沒記下來的訂單 key
@@ -664,7 +671,7 @@ class Bot:
         gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
         if self.auto:
             ranked = P.rank_auto(orders, P.items_of(self.pieces), gens,
-                                 self.target and self.target[0])
+                                 self.target and self.target[0], self.skip)
         else:
             ranked, _, _ = P.schedule(orders, P.items_of(self.pieces), gens)
         todo = [(c, o) for _, c, o in ranked if c is not None and c > 0]
@@ -677,11 +684,18 @@ class Bot:
                 if self.auto and not lack and len({(n.name, n.level) for n in o.needs}) \
                         < len(o.needs):
                     lack = ["要兩個一樣的，自動合成開著留不住"]
+                elif self.auto and not lack and P.order_sig(o) in self.skip:
+                    lack = ["點了很多下都沒做出來，跳過"]
                 stuck.append(f"+{o.reward}（{'、'.join(lack) or '?'}）")
-        key = (tuple(self.order_key(o) for _, o in todo), tuple(stuck))
+        # 自動合成模式用內容認單（位置每次滑訂單列都會差一點，會一直重報）
+        ident = P.order_sig if self.auto else self.order_key
+        key = (tuple(ident(o) for _, o in todo), tuple(stuck))
         if key == self.goal or not (todo or stuck):
             return
         self.goal = key
+        if self.auto:
+            self._announce_auto(ranked, stuck)
+            return
         if todo:
             cost, o = todo[0]
             what = "、".join(f"{n.name}（{n.level}級）" for n in o.needs) or "還沒讀到內容"
@@ -690,6 +704,28 @@ class Bot:
                             if len(todo) > 1 else ""))
         if stuck:
             self.log.say("現在做不出來的單（棋盤上沒有能生它的生產器）：" + "、".join(stuck))
+
+    def _announce_auto(self, ranked, stuck):
+        """自動合成模式：每張單要花多少體力、CP 多少、先做哪張，一次列出來。"""
+        def what(o):
+            return "、".join(f"{n.name}{n.level}" for n in o.needs) or "還沒讀到"
+        lines, first = [], True
+        for cp, c, o in ranked:
+            if c is None:
+                continue
+            if c == 0:
+                lines.append(f"  +{o.reward}（{what(o)}）：東西都有了，等遊戲交")
+                continue
+            lines.append(f"  +{o.reward}（{what(o)}）：約 {c:.0f} 體力，CP {cp:.2f}"
+                         + ("  ← 先做這張" if first else ""))
+            first = False
+        unread = [o for _, c, o in ranked if c is None and not o.needs]
+        if unread:
+            lines.append("  還沒讀到要什麼：" + "、".join(f"+{o.reward}" for o in unread))
+        if stuck:
+            lines.append("  做不出來：" + "、".join(stuck))
+        self.log.say("訂單估算（CP = 家園幣 ÷ 體力，越高越划算；一次只做一張，做完再換）：\n"
+                     + "\n".join(lines))
 
     def used_up(self, rc, gen):
         """會用完的生產器消失了：記下它點了幾下。自己合出來的那台是全新的，次數就是答案；
@@ -835,6 +871,31 @@ class Bot:
             return o.key                    # 看不到的單：用掃到它那時候記下的位置
         return (o.reward, round((o.x + self.bar_off) / self.grid.cw))
 
+    @staticmethod
+    def same_look(a_reward, a_sig, b):
+        """獎勵一樣、托盤看起來一樣：同一張單（或內容一樣的另一張，要的東西也一樣）。"""
+        b_sig = getattr(b, "sig", None)
+        return (a_reward == b.reward and a_sig is not None and b_sig is not None
+                and float(abs(a_sig - b_sig).mean()) < W.ORDER_SIG_SAME)
+
+    def recall(self, o):
+        """這張單讀過嗎：用托盤的樣子找，找不到再用位置。回傳 needs 或 None。"""
+        for reward, sig, needs in self.known:
+            if self.same_look(reward, sig, o):
+                return list(needs)
+        key = self.order_key(o)
+        if key in self.orders_seen:
+            needs = list(self.orders_seen[key])
+            self._learn_look(o, needs)      # 托盤多了綠勾之類的：這個樣子也記下來
+            return needs
+        return None
+
+    def _learn_look(self, o, needs):
+        sig = getattr(o, "sig", None)
+        if sig is not None and not any(self.same_look(r, s_, o) for r, s_, _ in self.known):
+            self.known.append((o.reward, sig, list(needs)))
+            del self.known[:-KNOWN_MAX]
+
     def swipe_bar(self, forward):
         """滑訂單列：forward 看右邊（後面）的單。回傳 (新畫面, 讀到的字)，點不下去回傳 None。"""
         u0, u1 = SWIPE_U if forward else SWIPE_U[::-1]
@@ -891,7 +952,9 @@ class Bot:
         連續 3 次都被打斷，就先只看畫面上的單，等下次交單再試。"""
         r = self._scan()
         if r is None:
-            self.hidden, self.bar_off = {}, 0.0
+            # 被打斷：之前掃到的單留著（用托盤的樣子跟畫面上的對，不會重複算），
+            # 以前整個清掉，正在做的單一下子看不到，目標就跳去別張
+            self.bar_off = 0.0
             self.scan_fails += 1
             self.scan_due = self.scan_fails < 3
             if not self.scan_due:
@@ -931,6 +994,9 @@ class Bot:
                 return None
             for o in got:
                 o.key = self.order_key(o)
+                if any(self.same_look(h.reward, getattr(h, "sig", None), o)
+                       and h.needs == o.needs for h in seen.values()):
+                    continue                # 滑完位置算偏了，同一張單又看到一次
                 seen[o.key] = o
             self._needs_more(got)
             if any(o.done_at for o in got):
@@ -970,6 +1036,8 @@ class Bot:
         vis = {self.order_key(o) for o in orders}
         out = list(orders)
         for k, h in self.hidden.items():
+            if any(self.same_look(o.reward, getattr(o, "sig", None), h) for o in orders):
+                continue                    # 其實就在畫面上（位置對不上而已）
             if k not in vis and h.needs:
                 h.hidden, h.done_at, h.slots = True, None, []
                 out.append(h)
@@ -988,8 +1056,10 @@ class Bot:
             self.evidence("order", img, items, note="訂單列一張都沒讀到")
         for o in orders:
             key = self.order_key(o)
-            if key in self.orders_seen:
-                o.needs = list(self.orders_seen[key])
+            known = self.recall(o)
+            if known is not None:
+                o.needs = known
+                self.orders_seen.setdefault(key, list(known))
                 continue
             if o.done_at:
                 continue                    # 可以交的單直接交，不用知道內容
@@ -1019,6 +1089,9 @@ class Bot:
                 break
             if i == 3 and _layout_done(hits, found):
                 break
+            if i == 3 and len(found) == 2 and hits[2] is not None:
+                continue                    # 兩樣、正中間點到其中一樣：左邊 17% 一定也是第一樣，
+                                            # 只要看右邊 83% 有沒有第三樣
             got = None
             for attempt in range(2):        # 沒跳圖鑑：可能是點的那下沒收到，再點一次
                 if not self.tap(*slot, f"看訂單 +{o.reward} 要什麼", lid=lid):
@@ -1061,6 +1134,10 @@ class Bot:
         self.orders_seen[key] = list(needs)
         o.needs = list(needs)
         self.partial.discard(key)
+        for i, (r, sig, _) in enumerate(self.known):    # 改過內容（例如要兩個）：一起改
+            if self.same_look(r, sig, o):
+                self.known[i] = (r, sig, list(needs))
+        self._learn_look(o, needs)
 
     def check_quantities(self, orders):
         """點圖鑑只知道要什麼，不知道要幾個：同一張單上兩個一樣的東西會被當成一個。
@@ -1107,8 +1184,10 @@ class Bot:
         """執行一個動作並確認結果。回傳 None 繼續；字串 = 要停下來的原因。"""
         self.log.say(act.why)
         if act.kind == "tap" and act.detail.get("generate"):
-            return self.generate(act.at)
+            self.expect_done = bool(act.detail.get("finish"))
+            return self.generate(act.at, act.detail.get("batch", 1))
         self.ledger = None          # 自己用掉、收進倉庫、交單：棋盤上的東西本來就會變少
+        self.expect_done = False
         if act.kind == "tap":                       # 交單
             if not self.tap(*act.at, act.why):
                 return None
@@ -1233,8 +1312,16 @@ class Bot:
         items = P.items_of(self.pieces)
         now = {c: P._chain_on_board(items, c)[0] for c in chains}
         prev, self.ledger = self.ledger, now
-        if prev is None or self.bar_before is None or not any(
-                now.get(c, 0) < t for c, t in prev.items()):
+        dropped = prev is not None and any(now.get(c, 0) < t for c, t in prev.items())
+        # 連點生產器那幾秒內，最後一樣東西做出來就被遊戲交掉了：前後都看不到它，總數也可能沒少。
+        # 這次連點本來就該做完那張單，點完卻沒湊齊、那張單也不在畫面上，就重掃確認
+        expect, self.expect_done = self.expect_done, False
+        if expect and not dropped and self.target is not None:
+            tgt = next((o for o in orders if P.order_sig(o) == self.target[0]), None)
+            gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
+            done = tgt is not None and P.auto_cost(tgt, items, gens) == 0
+            dropped = not done and (tgt is None or tgt.hidden)
+        if not dropped or self.bar_before is None:
             if sigs is not None:
                 self.bar_before = sigs
             return False
@@ -1429,8 +1516,12 @@ class Bot:
             self.log.say("倉庫放不進去，當作滿了")
         return None
 
-    def generate(self, rc):
-        """點生產器出一個東西。沒選取的要先點一下選取（不花體力），再點才會生產。"""
+    def generate(self, rc, n=1):
+        """點生產器出東西。沒選取的要先點一下選取（不花體力），再點才會生產。
+
+        n > 1（自動合成模式、已經算好要點幾下）：連點 n 下，中間不讀格子，點完再一起看結果。
+        每下之前都確認生產器還是選取著（被彈窗蓋住、選取跑掉就停），點的次數也不超過體力。
+        """
         if not self.confirm(rc):
             return None
         img, _ = self.look()                        # 確認選取花了點時間，用新畫面再數一次空格
@@ -1443,8 +1534,23 @@ class Bot:
             self.log.line(f"  只剩 {before} 格空，先不生產")
             return None
         gen = self.pieces.get(rc)
-        if not self.tap_cell(rc, "生產"):
+        e0 = self.energy
+        if not self.tap_cell(rc, "生產" if n == 1 else f"生產 1/{n}"):
             return None
+        done = 1
+        while done < n and running:
+            time.sleep(BATCH_GAP)
+            try:
+                still = W.is_selected(grab(self.win), self.grid, rc)
+            except Exception:               # noqa: BLE001 — 截不到圖：先停，交給主迴圈
+                still = False
+            if not still:
+                self.log.line(f"  生產器沒有選取著了（可能跳了視窗），點了 {done} 下先停")
+                break
+            if not self.tap(*self.grid.center(*rc), f"生產 {done + 1}/{n}"):
+                break
+            self.selected, self.sel_known = rc, True
+            done += 1
         time.sleep(SETTLE_DRAG)
         if self.auto:
             self.wait_still()
@@ -1458,7 +1564,14 @@ class Bot:
         # 自動合成：生出來的東西可能馬上合進原本的那一個，空格數不變，但有格子變了
         changed = self.changed_cells(pre, img, rc) if self.auto and self.fresh else set()
         if self.fresh and (len(now_empty) < before or gone or changed):
-            self.stats["生產"] += 1
+            e1 = W.read_energy(items, self.grid)
+            made = e0 - e1 if e0 is not None and e1 is not None and 0 < e0 - e1 <= done else done
+            if done > 1:
+                self.log.line(f"  連點 {done} 下，生了 {made} 個")
+                self.target_taps += made - 1        # follow() 已經算了第一下
+            if e1 is not None:
+                self.energy = e1
+            self.stats["生產"] += made
             self.noeffect = 0
             new = was_empty - now_empty
             if self.auto:
@@ -1468,7 +1581,7 @@ class Bot:
                         self.must_read.add(c)
                 self.fresh_cells = changed - now_empty
             # 自動合成合過的不記：落在新格子上的可能已經是合過的高級品，會把產量記多
-            if len(new) == 1 and gen is not None and gen.kind is not None \
+            if len(new) == 1 and done == 1 and gen is not None and gen.kind is not None \
                     and (not self.auto or changed == new):
                 self.born[new.pop()] = gen.kind.chain
             if gen is not None and gen.kind is not None and gen.kind.chain in wd.USES:
@@ -1477,6 +1590,7 @@ class Bot:
                     self.used_up(rc, gen)
             # 自動合成模式：生出來的東西被合掉（空格沒變少）就算有合成
             merged = self.auto and len(now_empty) >= before and not gone
+            self.merge_ok = self.merge_ok or merged
             self.dry = 0 if merged else self.dry + 1
             if self.dry >= DRY_STOP:
                 return f"連續生產 {self.dry} 次，生出來的東西都沒辦法合成，體力可能在白花，先停下來"
@@ -1833,7 +1947,7 @@ def main(argv=None):
                         notify("工坊停下來了", "遊戲視窗太小、字讀不清楚，請把視窗拉大再開")
                         reason = "遊戲視窗太小，請拉大再開"
                     elif bot.geom_bad:
-                        notify("工坊停下來了", "棋盤位置自檢一直沒過，請把桌面上的 zip 傳給開發者")
+                        notify("工坊停下來了", "棋盤位置自檢一直沒過，請把 Finder 選起來的那個 zip 傳給開發者")
                         reason = "棋盤位置自檢一直沒過"
                     else:
                         notify("工坊停下來了", "看不到工坊棋盤，請切回家園工坊")
@@ -1850,7 +1964,8 @@ def main(argv=None):
             if todo and bot.identify(todo):
                 continue
             bot.settle_born()
-            if bot.scan_retry_at is not None and time.time() >= bot.scan_retry_at:
+            if bot.scan_retry_at is not None and time.time() >= bot.scan_retry_at \
+                    and not (bot.auto and bot.target):     # 正在做一張單：做完再重滑，不要中途打斷
                 bot.scan_retry_at, bot.scan_due = None, True
             if bot.scan_due:
                 bot.scan_orders()
@@ -1894,7 +2009,7 @@ def main(argv=None):
                                   reward_waiting=W.reward_badge(img, bot.grid),
                                   can_generate=bot.can_generate, selected=bot.selected,
                                   nouse=bot.nouse, keep=bot.target and bot.target[0],
-                                  skip=bot.skip)
+                                  skip=bot.skip, batch_max=P.BATCH_MAX if bot.merge_ok else 1)
                 if bot.follow(act):
                     continue                    # 這張點太多下還做不出來，跳過，重新挑
             else:
@@ -2003,7 +2118,7 @@ def record_run(path, when, spent, orders, coins):
 
 
 def pack(report, reason, stats, always=False):
-    """把這次的截圖和紀錄打包到桌面。log 已經關了，所以直接印出來。"""
+    """把這次的截圖和紀錄打包進紀錄資料夾。log 已經關了，所以直接印出來。"""
     try:
         path = report.finish(reason, stats, always=always)
     except Exception as e:                  # noqa: BLE001 — 打包失敗不影響收工
@@ -2011,10 +2126,9 @@ def pack(report, reason, stats, always=False):
         return None
     if report.kept:
         print(f"\n這次的完整紀錄（含每一步的畫面）存在：{report.kept}"
-              f"（只留最近 {R.KEEP} 次）")
+              f"（只留最近 {R.KEEP} 次，介面右下角「紀錄資料夾」→ workshop → 紀錄）")
     if path:
-        print(f"\n這次的截圖和紀錄打包在：{path}")
-        print("要回報問題的話，把這個 zip 用 AirDrop 傳給開發者就好。")
+        print("要回報問題的話，把這個 zip 用 AirDrop 傳給開發者就好（Finder 已經把它選起來了）。")
     return path
 
 

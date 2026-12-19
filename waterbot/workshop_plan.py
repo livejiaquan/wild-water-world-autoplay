@@ -581,6 +581,47 @@ def _units_needed(levels, need_levels, max_level):
     return None
 
 
+def _units_safe(levels, need_levels, max_level, limit=64):
+    """這條鏈已經湊齊了，再多生幾個 1 級，要的那幾級都還在（不會被合上去吃掉）。"""
+    cnt = dict(levels)
+    for n in range(1, limit + 1):
+        cnt[1] = cnt.get(1, 0) + 1
+        lv = 1
+        while cnt.get(lv, 0) >= 2 and lv < max_level:
+            cnt[lv] -= 2
+            cnt[lv + 1] = cnt.get(lv + 1, 0) + 1
+            lv += 1
+        if not all(cnt.get(x) for x in need_levels):
+            return n - 1
+    return limit
+
+
+BATCH_MAX = 10          # 算好之後一次連點生產器最多幾下（點完才一起看結果）
+
+
+def auto_batch(order, items, gen_kind, chain, miss, free, energy, most=BATCH_MAX):
+    """這次可以連點幾下生產器，不會做過頭。
+
+    每點一下最多多一個 1 級單位，所以點的次數不超過「還差幾個單位」就不會把要的等級合過頭；
+    同一台生產器順便掉的、這張單也要的另一樣東西，也不能多到把它合上去。
+    格子：最壞每下都多佔一格（掉的是別條鏈）；體力：不點到體力不夠。
+    """
+    n = miss[chain]
+    for c in {x.kind.chain for x in order.needs} - {chain}:
+        if wd.rate(gen_kind.chain, gen_kind.level, c) <= 0:
+            continue
+        if c in miss:
+            n = min(n, miss[c])
+        else:
+            lvs = [x.kind.level for x in order.needs if x.kind.chain == c]
+            k = next(x.kind for x in order.needs if x.kind.chain == c)
+            n = min(n, _units_safe(_chain_on_board(items, c)[1], lvs, k.max_level))
+    n = min(n, most, free - MIN_FREE + 1)
+    if energy is not None:
+        n = min(n, energy)
+    return max(int(n), 1)
+
+
 def auto_missing(order, items):
     """開著自動合成，這張單還缺什麼：{鏈: 還要幾個 1 級單位}，齊了是 {}。
 
@@ -668,7 +709,8 @@ def rank_auto(orders, items, gens, keep=None, skip=()):
 
 
 def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_waiting=False,
-              can_generate=True, selected=None, nouse=(), keep=None, skip=()):
+              can_generate=True, selected=None, nouse=(), keep=None, skip=(),
+              batch_max=BATCH_MAX):
     """官方自動合成模式的下一個動作。不拖曳棋子（放倉庫除外）。keep：正在做的那張單（order_sig）。"""
     free = len(empties)
     items = items_of(pieces)
@@ -721,7 +763,7 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
         miss = auto_missing(o, items)
         gk = {p.rc: p.kind for p in gens if not p.web}
         chain = next(iter(miss))
-        src = _auto_source(chain, gk, items)[0]
+        src, _, build = _auto_source(chain, gk, items)
         if free < MIN_FREE:
             if not warehouse_full:
                 victim = _store_candidate(items, orders, reserved)
@@ -734,10 +776,15 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
             return Act("stop", "體力用完了", at=src, detail={"energy": True})
         want = "、".join(f"{n.name}（{n.level}級）" for n in o.needs
                         if n.kind.chain in miss)
-        return Act("tap", f"點 {pieces[src].name} 生產（訂單 +{o.reward} 還差 {want}，"
-                          f"大約還要點 {cost:.0f} 下）",
+        g = gk[src]
+        # 要先合出會用完的生產器（玻璃→海水過濾器），或點的就是會用完的：一下一下來
+        batch = 1 if build or g.chain in wd.USES else \
+            auto_batch(o, items, g, chain, miss, free, energy, batch_max)
+        return Act("tap", f"點 {pieces[src].name} 生產{f' ×{batch}' if batch > 1 else ''}"
+                          f"（訂單 +{o.reward}，CP {cp:.2f}，還差 {want}，整張大約還要點 {cost:.0f} 下）",
                    at=src, order=o, detail={"generate": True, "double": selected != src,
-                                            "cost": cost})
+                                            "cost": cost, "batch": batch,
+                                            "finish": len(miss) == 1 and batch >= miss[chain]})
 
     if not orders:
         return Act("wait", "看不到訂單")

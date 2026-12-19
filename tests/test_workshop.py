@@ -9,6 +9,7 @@
 """
 import itertools
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -25,7 +26,8 @@ import workshop_bot as B        # noqa: E402
 import workshop_data as wd      # noqa: E402
 import workshop_plan as P       # noqa: E402
 import workshop_report as R     # noqa: E402
-import zipfile                  # noqa: E402
+import zipfile
+import zlib                  # noqa: E402
 from ocr import ocr             # noqa: E402
 
 FIX = os.path.join(HERE, "fixtures", "workshop")
@@ -291,10 +293,9 @@ check("同一種太密（隔不到 5 秒）就不存", rep_.add("drag_fail", bla
 check("同一種最多存 10 張", sum(1 for p in saved if p), R.PER_KIND)
 check("前 3 張存 PNG、之後存 JPEG", [os.path.splitext(p)[1] for p in saved[2:4]], [".png", ".jpg"])
 rep_.add("mismatch", blank, note="點 (0,2) 選到 (0,3)")
-R_PACK, R_REVEAL = R.PACK_DIR, R.REVEAL
-R.PACK_DIR, R.REVEAL = os.path.join(rtmp, "Desktop"), False
+R_REVEAL, R.REVEAL = R.REVEAL, False
 zpath = rep_.finish("測試", {"合成": 3})
-R.PACK_DIR, R.REVEAL = R_PACK, R_REVEAL
+check("有問題：回傳紀錄資料夾裡那份（不放桌面）", os.path.dirname(zpath), os.path.join(rtmp, "紀錄"))
 with zipfile.ZipFile(zpath) as z:
     names = z.namelist()
     summary = z.read([n for n in names if n.endswith("摘要.txt")][0]).decode("utf-8")
@@ -307,7 +308,7 @@ check("摘要寫了停下來的原因和每種幾張", ("測試" in summary, "5_
 check("附上的 run.log 只有這次的", ("這次" in runlog, "上一次" in runlog), (True, False))
 _r = R.Report(rtmp, logp)
 _r.frame(np.zeros((1600, 1100, 3), np.uint8), "點 魚桶 生產")
-check("沒出問題又不是自檢就不放桌面", _r.finish("正常結束", {}), None)
+check("沒出問題又不是自檢：不在 Finder 裡跳出來", _r.finish("正常結束", {}), None)
 with zipfile.ZipFile(_r.kept) as z:
     _names = z.namelist()
     _idx = z.read([n for n in _names if n.endswith("畫面紀錄.txt")][0]).decode("utf-8")
@@ -317,14 +318,16 @@ _im = cv2.imdecode(np.frombuffer(zipfile.ZipFile(_r.kept).read(
     [n for n in _names if "/畫面/" in n][0]), np.uint8), cv2.IMREAD_COLOR)
 check("畫面縮小存（寬 640）", _im.shape[1], R.FRAME_W)
 _made = [_r.kept]
-for _ in range(8):
+for _ in range(R.KEEP + 2):
     _x = R.Report(rtmp, logp)
     _x.finish("正常結束", {})
     _made.append(_x.kept)
 _kept = sorted(os.listdir(os.path.join(rtmp, "紀錄")))
-check("紀錄資料夾只留最近 6 次", len(_kept), R.KEEP)
-check("留下來的是最新的那 6 次", _kept, sorted(os.path.basename(m) for m in _made[-R.KEEP:]))
-check("回報底下的工作資料夾也只留 6 個", len(os.listdir(os.path.join(rtmp, "回報"))), R.KEEP)
+check("紀錄資料夾只留最近 30 次", len(_kept), R.KEEP)
+check("留下來的是最新的那 30 次", _kept, sorted(os.path.basename(m) for m in _made[-R.KEEP:]))
+check("回報底下的工作資料夾只留 3 個（內容 zip 裡都有）",
+      len(os.listdir(os.path.join(rtmp, "回報"))), R.WORK_KEEP)
+R.REVEAL = R_REVEAL
 shutil.rmtree(rtmp, ignore_errors=True)
 
 
@@ -604,6 +607,8 @@ class FakeGame:
         self.stale, self.stale_piece = 0, None
         self.swipes = 0
         self.buy_free_label = False  # 「購買體力」視窗上有「免費」兩個字，但點了沒用
+        self.edge_slop = 0.0        # 滑到最左邊停的位置會差幾格（0 = 每次都一樣）
+        self.edge_n = 0
         self.lost_tray_taps = 0     # 接下來幾次點托盤上的東西，遊戲沒收到（不跳圖鑑）
         self.auto_merge = False     # 遊戲開了「自動合成棋子」：一樣的兩個一碰面就合掉
         self.auto_submit = False    # 遊戲開了「自動提交需求」：湊齊的單自己交掉
@@ -612,6 +617,16 @@ class FakeGame:
     def order_pos(self, i):
         x, y = self.g.at(2.1 + W.ORDER_PITCH * i, -1.5)
         return x - self.scroll, y
+
+    def tray_sig(self, img, tray, py, u):
+        """托盤的樣子：跟真的一樣，內容不同的單長得不一樣、內容一樣的長得一樣。
+        （假遊戲的截圖是一張固定的圖，直接裁會每張托盤都一樣）"""
+        px = tray[1] - 0.3 * u
+        for i, o in enumerate(self.orders):
+            if abs(self.order_pos(i)[0] - px) < 0.3 * u:
+                rng = np.random.default_rng(zlib.crc32(repr(sorted(o[1])).encode()))
+                return rng.random((8, 24)).astype(np.float32)
+        return None
 
     def order_shown(self, i):
         """「+N」在畫面裡才讀得到（訂單列捲走的看不到）。"""
@@ -908,7 +923,13 @@ class FakeGame:
         if a is None and ya <= p0[1] <= yb and ya <= p1[1] <= yb:     # 滑訂單列
             self.swipes += 1
             self.drags -= 1                 # drags 只算棋盤上的拖曳，滑訂單列另外算
-            self.scroll = min(max(self.scroll + (p0[0] - p1[0]), 0.0), self.max_scroll())
+            new = self.scroll + (p0[0] - p1[0])
+            if new <= 0 and self.edge_slop:
+                # 實機：滑到最左邊會彈一下，每次停的位置差半格左右（她 12/20：+70 在 2.3 或 2.9 格）
+                if self.scroll > 0:
+                    self.edge_n += 1
+                new = -self.edge_slop * self.g.cw * (self.edge_n % 2)
+            self.scroll = min(max(new, -self.edge_slop * self.g.cw), self.max_scroll())
             if self.lose_after_swipe and self.swipes == 1:
                 self.lost = self.lose_after_swipe
             return
@@ -990,8 +1011,8 @@ def run(game, *argv):
         patch(W, "crop_ocr", game.crop_ocr)
         patch(W, "with_crop_ocr", lambda img, items, grid, fn: items)
         patch(W, "check_geometry", game.check_geometry)
-        desk = os.path.join(tmp, "Desktop")
-        patch(R, "PACK_DIR", desk)
+        patch(W, "tray_sig", game.tray_sig)
+        desk = os.path.join(tmp, "紀錄")     # 每次執行都會留一個 zip
         patch(R, "REVEAL", False)
         B.running = True
         # 舊的情境測的是拖曳合成（--drag）；自動合成的情境自己帶 --auto-merge
@@ -1689,7 +1710,8 @@ log = run(game, "--auto-merge")
 check("看不到的單被自動交掉：程式知道", ("訂單 +40 被遊戲自動交掉了" in log,
                                         [e for e in game.events if "deliver" in e]),
       (True, ["auto-deliver+40"]))
-check("看不到的單被自動交掉：沒有再幫它做一次魚餅", log.count("訂單 +40 還差"), 4)
+_n40 = sum(int(m.group(1) or 1) for m in re.finditer(r"點 魚桶 生產(?: ×(\d+))?（訂單 \+40，", log))
+check("看不到的單被自動交掉：沒有再幫它做一次魚餅（只點了 4 下）", _n40, 4)
 
 # 開工前留著兩個生魚片（還沒開自動合成時的），要魚餅：點兩下就有，不能乾等
 game = FakeGame({(4, 3): ("魚桶", 4), (0, 0): ("生魚片", 2), (0, 1): ("生魚片", 2)},
@@ -1707,6 +1729,31 @@ log = run(game, "--auto-merge")
 check("生不出來：點到上限就跳過、停下來說", ("先跳過這張" in log, "做不出來" in reason(log)),
       (True, True))
 check("生不出來：沒有把 40 點體力點光", 40 - game.energy <= 16, True)
+
+# 她 12/20：訂單列每次滑回最左邊停的位置都差半格，同一張單被當成新的一直重讀（一張十幾秒）。
+# 用托盤的樣子認：交了一張、重滑訂單列之後，其他單不用再點一次
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(10, [("烤魚丸", 5)]), (11, [("烤魚", 6)]),
+                                       (12, [("香煎魚排", 7)]), (13, [("烤魚丸", 5)]),
+                                       (40, [("魚餅", 3)])], energy=12, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+game.edge_slop = 0.5
+log = run(game, "--auto-merge")
+check("訂單列停的位置每次不一樣：每張單只讀一次",
+      {r: len(re.findall(rf"訂單 \+{r}：", log)) for r in (10, 11, 12, 13, 40)},
+      {10: 1, 11: 1, 12: 1, 13: 1, 40: 1})
+check("訂單列停的位置每次不一樣：+40 還是有交到、有記到",
+      ([e for e in game.events if "deliver" in e], "訂單 +40 被遊戲自動交掉了" in log),
+      (["auto-deliver+40"], True))
+check("每張單的體力和 CP 都列出來", ("約 4 體力，CP 10.00" in log, "CP 0.81" in log), (True, True))
+check("算好之後連點：生產比點生產器的動作少", log.count("點 魚桶 生產") < 12 - game.energy, True)
+
+# 兩樣東西的單：中間點到其中一樣，就不用再點左邊 17%（她 12/20 一張單點 5–7 下）
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚餅", 3), ("鹹魚", 4)])], energy=0,
+                selected=(4, 3))
+game.auto_merge = True
+log = run(game, "--auto-merge", "--dry-run")
+check("兩樣東西的單：讀到兩樣", "訂單 +30：魚餅（3級）、鹹魚（4級）" in log, True)
+check("兩樣東西的單：最多點 5 下托盤（不點左邊 17%）", log.count("看訂單 +30 要什麼") <= 5, True)
 
 print()
 if fails:
