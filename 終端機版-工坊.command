@@ -11,15 +11,15 @@ fi
 clear
 echo "${BOLD}瘋狂水世界 家園工坊自動合成${OFF}"
 echo
-echo "開始前，遊戲停在家園工坊的棋盤（看得到上面的訂單和整個棋盤）。"
+echo "開始前，遊戲停在家園工坊的棋盤（看得到上面的訂單和整個棋盤），"
+echo "而且工坊左下角齒輪裡的「自動合成棋子」要打開（程式只點生產器，不拖曳）。"
 echo
 echo "  1  只看不點：開工前自檢，確認程式看得懂畫面、不會點錯（第一次先跑這個）"
-echo "  2  試跑：會點棋子和訂單來認東西，說它下一步想做什麼，但不合成、不生產"
-echo "  3  正式跑：交單、合成、生產，體力用完會通知"
-echo "  4  只合成和交單，不點生產器（不花體力）"
-echo "  5  正式跑（遊戲裡開了「自動合成棋子」）：只點生產器、讓遊戲自己合，不拖曳"
+echo "  2  試跑：會點棋子和訂單來認東西，說它下一步想做什麼，但不生產、不交單"
+echo "  3  正式跑：一次做一張單，只點生產器，合成和交單讓遊戲做，體力用完會通知"
+echo "  4  不生產：只交單、收家園幣、開箱子（不花體力）"
 echo
-read -r -p "選哪一個（1–5）：" pick
+read -r -p "選哪一個（1–4）：" pick
 echo
 case "$pick" in
     1) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --look
@@ -27,7 +27,6 @@ case "$pick" in
     2) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --dry-run ;;
     3) ./waterbot/.venv/bin/python waterbot/workshop_bot.py ;;
     4) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --no-generate ;;
-    5) ./waterbot/.venv/bin/python waterbot/workshop_bot.py --auto-merge ;;
     *) echo "沒有這個選項。" ;;
 esac
 

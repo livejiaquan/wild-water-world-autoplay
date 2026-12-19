@@ -64,9 +64,10 @@ PAGES = ("records", "notify")      # 只是看或設定的分頁，沒有東西�
 WS_MODES = (
     ("look", "只看不點", "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。"
                          "第一次用、或換了視窗大小時先跑這個。"),
-    ("dry", "試跑", "會點棋子和訂單來認東西，說它下一步想做什麼就停。不合成、不生產、不交單。"),
-    ("run", "正式跑", "交單、合成、生產，一直跑到體力用完。體力用完和回滿都會通知。"),
-    ("nogen", "不生產", "只合成和交單，不點生產器，不花體力。只想整理棋盤的時候用。"),
+    ("dry", "試跑", "會點棋子和訂單來認東西，說它下一步想做什麼就停。不生產、不交單。"),
+    ("run", "正式跑", "一次做一張單：只點生產器，合成和交單讓遊戲自己做，一直跑到體力用完。"
+                     "遊戲裡要先打開工坊左下角齒輪的「自動合成棋子」。"),
+    ("nogen", "不生產", "不點生產器、不花體力：只交單、收家園幣、開箱子。"),
 )
 WS_LOOK_PNG = os.path.join(OUT, "workshop", "look.png")
 # 工坊輸出裡要另外釘在紀錄上方的幾行：(這行裡有的字, 釘在哪一格)
@@ -316,9 +317,6 @@ class App:
                                 wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
         self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
-        self.ws_auto = tk.BooleanVar(value=bool(load_settings().get("ws_auto_merge", False)))
-        Toggle(f, "遊戲開了自動合成：只點生產器，不拖曳",
-               self.ws_auto).pack(anchor="w", pady=(6, 0))
 
         f = tk.Frame(self.mode_card, bg=CARD)
         self.mode_frames["rank"] = f
@@ -675,8 +673,7 @@ class App:
             if tab == "rank":
                 self.run.start_rank(apply=not self.rank_preview.get())
             elif tab == "workshop":
-                save_settings(dict(load_settings(), ws_auto_merge=self.ws_auto.get()))
-                self.run.start_workshop(self.ws_mode, auto_merge=self.ws_auto.get())
+                self.run.start_workshop(self.ws_mode)
                 self.ws_running = self.ws_mode
                 self.show_pins(clear=True)
             elif tab == "stage":

@@ -539,9 +539,9 @@ def _space_merge(items, orders, reserved, wood):
 # 就一路合成香煎魚排，打了勾、訂單要的魚丸也會照合）。所以這個模式不拖曳，只決定點哪一台
 # 生產器、什麼時候停手；一次只做一張單，湊齊了就等遊戲交單（或按「完成」），再做下一張。
 #
-# 同一條鏈的東西，棋盤上每一級最多一個，就像二進位：總共 T 個 1 級單位，
-# 第 L 級在不在 = T 的第 L-1 位是不是 1。要湊出訂單要的那幾級，就是把 T 加到
-# 「那幾位都是 1」的最小值，要點幾下就看差多少。
+# 同一條鏈的東西，棋盤上每一級最多一個（開工前留下的一對一樣的除外），就像二進位：
+# 新生一個 1 級，碰到一樣的就合，合出來的再碰到一樣的再合。要湊出訂單要的那幾級，
+# 就照棋盤上實際有的東西一下一下模擬，看要點幾下。
 
 def order_sig(o):
     """用獎勵和內容認同一張單（訂單列會自己捲動，位置靠不住）。"""
@@ -559,23 +559,36 @@ def _chain_on_board(items, chain):
     return t, levels
 
 
-def _target_units(t0, need_levels):
-    """總共 t0 個單位，要湊出 need_levels 這幾級（每級一個），至少要加到幾個單位。"""
-    mask = sum(wd.units(lv) for lv in need_levels)
-    top = wd.units(max(need_levels)) * 2
-    high, low = t0 - t0 % top, t0 % top
-    for t in range(low, top):
-        if t & mask == mask:
-            return high + t
-    return high + top + mask
+def _units_needed(levels, need_levels, max_level):
+    """棋盤上這條鏈有 levels（{等級: 幾個}），一次加一個 1 級、讓遊戲自己往上合，
+    加幾個之後 need_levels 每一級都至少有一個。湊不出來（例如要的超過最高級）回傳 None。
+
+    照實際個數模擬，不用二進位直接算：開工前留下兩個一樣的（還沒開自動合成時的），
+    二進位會以為上一級已經有了。"""
+    if max(need_levels) > max_level:
+        return None
+    cnt = dict(levels)
+    limit = 2 * wd.units(max(need_levels)) + 8
+    for n in range(1, limit + 1):
+        cnt[1] = cnt.get(1, 0) + 1
+        lv = 1
+        while cnt.get(lv, 0) >= 2 and lv < max_level:
+            cnt[lv] -= 2
+            cnt[lv + 1] = cnt.get(lv + 1, 0) + 1
+            lv += 1
+        if all(cnt.get(x) for x in need_levels):
+            return n
+    return None
 
 
 def auto_missing(order, items):
     """開著自動合成，這張單還缺什麼：{鏈: 還要幾個 1 級單位}，齊了是 {}。
 
-    做不到回傳 None：要的東西表上查不到，或同一張單要兩個一樣的（兩個一樣的一碰面就合掉，
-    棋盤上留不住）。
+    做不到回傳 None：還沒讀到要什麼、要的東西表上查不到，或同一張單要兩個一樣的
+    （兩個一樣的一碰面就合掉，棋盤上留不住）。
     """
+    if not order.needs:
+        return None
     by_chain = {}
     for n in order.needs:
         if n.kind is None:
@@ -585,31 +598,40 @@ def auto_missing(order, items):
     for chain, lvs in by_chain.items():
         if len(set(lvs)) < len(lvs):
             return None
-        t0, have = _chain_on_board(items, chain)
+        _, have = _chain_on_board(items, chain)
         if all(have.get(lv) for lv in lvs):
             continue
-        miss[chain] = _target_units(t0, lvs) - t0
+        k = next(n.kind for n in order.needs if n.kind.chain == chain)
+        n = _units_needed(have, lvs, k.max_level)
+        if n is None:
+            return None
+        miss[chain] = n
     return miss
 
 
-def _auto_source(chain, gk):
-    """點哪一台生產器做這條鏈：(格子, 每點一下平均幾個單位)。沒有能做的回傳 None。
+def _auto_source(chain, gk, items=None):
+    """點哪一台生產器做這條鏈：(格子, 每點一下平均幾個單位, 要先多點幾下)。做不出來回傳 None。
 
     水這種要靠會用完的生產器（海水過濾器）的，棋盤上沒有那台就先點它的原料（玻璃），
-    自動合成會把玻璃一路合成過濾器。
+    自動合成會把玻璃一路合成過濾器：先點幾下合出過濾器，之後再點過濾器出水。
     """
     src = best_generator(chain, gk)
-    if src is None:
-        made = wd.consumable_for(chain)
-        if not made:
-            return None
-        src = best_generator(made[0], gk)
-        if src is None:
-            return None
+    if src is not None:
         g = gk[src[0]]
-        return src[0], wd.rate(g.chain, g.level, made[0]) / wd.units(made[1])
+        return src[0], wd.rate(g.chain, g.level, chain), 0.0
+    made = wd.consumable_for(chain)
+    if not made:
+        return None
+    src = best_generator(made[0], gk)
+    if src is None:
+        return None
     g = gk[src[0]]
-    return src[0], wd.rate(g.chain, g.level, chain)
+    r = wd.rate(g.chain, g.level, made[0])
+    if r <= 0:
+        return None
+    have = _chain_on_board(items or {}, made[0])[0]
+    build = max(wd.units(made[1]) - have, 1) / r
+    return src[0], wd.rate(made[0], made[1], chain), build
 
 
 def auto_cost(order, items, gens):
@@ -620,22 +642,24 @@ def auto_cost(order, items, gens):
     gk = {p.rc: p.kind for p in gens if p.kind is not None and not p.web}
     taps = {}
     for chain, n in miss.items():
-        src = _auto_source(chain, gk)
+        src = _auto_source(chain, gk, items)
         if src is None or src[1] <= 0:
             return None
-        taps[src[0]] = max(taps.get(src[0], 0.0), n / src[1])
+        rc, rate, build = src
+        taps[rc] = max(taps.get(rc, 0.0), n / rate + build)
     return sum(taps.values())
 
 
-def rank_auto(orders, items, gens, keep=None):
+def rank_auto(orders, items, gens, keep=None, skip=()):
     """訂單的先後順序：[(cp, 還要點幾下或 None, 訂單)]。
 
     已經湊齊的排最前面（等交單）；正在做的那張（keep）做得出來就繼續做，不換來換去
     （換了的話，前一張做到一半的東西會被下一張的生產合掉）；其他照 CP 值。
+    skip：點了很多下還做不出來、先跳過的單（order_sig）。
     """
     out = []
     for o in orders:
-        c = auto_cost(o, items, gens)
+        c = None if order_sig(o) in skip else auto_cost(o, items, gens)
         cp = 0.0 if c is None else o.reward / max(c, 0.5)
         out.append((cp, c, o))
     out.sort(key=lambda t: (t[1] is None, t[1] != 0,
@@ -644,7 +668,7 @@ def rank_auto(orders, items, gens, keep=None):
 
 
 def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_waiting=False,
-              can_generate=True, selected=None, nouse=(), keep=None):
+              can_generate=True, selected=None, nouse=(), keep=None, skip=()):
     """官方自動合成模式的下一個動作。不拖曳棋子（放倉庫除外）。keep：正在做的那張單（order_sig）。"""
     free = len(empties)
     items = items_of(pieces)
@@ -655,7 +679,7 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
         if o.done_at:
             return Act("tap", f"訂單 +{o.reward} 可以交了，按完成", at=o.done_at, order=o)
 
-    ranked = rank_auto(orders, items, gens, keep)
+    ranked = rank_auto(orders, items, gens, keep, skip)
     target = ranked[0] if ranked and ranked[0][1] is not None else None
     # 這張單用到的棋子：不准用掉、不准放倉庫
     reserved = set()
@@ -697,7 +721,7 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
         miss = auto_missing(o, items)
         gk = {p.rc: p.kind for p in gens if not p.web}
         chain = next(iter(miss))
-        src = _auto_source(chain, gk)[0]
+        src = _auto_source(chain, gk, items)[0]
         if free < MIN_FREE:
             if not warehouse_full:
                 victim = _store_candidate(items, orders, reserved)
@@ -712,12 +736,15 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
                         if n.kind.chain in miss)
         return Act("tap", f"點 {pieces[src].name} 生產（訂單 +{o.reward} 還差 {want}，"
                           f"大約還要點 {cost:.0f} 下）",
-                   at=src, order=o, detail={"generate": True, "double": selected != src})
+                   at=src, order=o, detail={"generate": True, "double": selected != src,
+                                            "cost": cost})
 
     if not orders:
         return Act("wait", "看不到訂單")
+    if target is None and any(not o.needs for o in orders):
+        return Act("wait", "有訂單還沒讀到要什麼，等一下再讀")
     if target is None:
-        return Act("stop", "訂單要的東西都做不出來（棋盤上沒有能生它的生產器，"
-                           "或同一張單要兩個一樣的，自動合成開著留不住）",
+        return Act("stop", "訂單要的東西都做不出來（棋盤上沒有能生它的生產器、"
+                           "同一張單要兩個一樣的（自動合成開著留不住），或點了很多下都沒出來）",
                    detail={"blocked": True})
     return Act("wait", "沒事可做")

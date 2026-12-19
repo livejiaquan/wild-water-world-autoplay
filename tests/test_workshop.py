@@ -305,7 +305,26 @@ check("每張截圖都附說明檔", sum(n.endswith(".txt") for n in names if "_
 check("摘要寫了停下來的原因和每種幾張", ("測試" in summary, "5_拖了沒合成：10 張" in summary),
       (True, True))
 check("附上的 run.log 只有這次的", ("這次" in runlog, "上一次" in runlog), (True, False))
-check("沒出問題又不是自檢就不打包", R.Report(rtmp, logp).finish("正常結束", {}), None)
+_r = R.Report(rtmp, logp)
+_r.frame(np.zeros((1600, 1100, 3), np.uint8), "點 魚桶 生產")
+check("沒出問題又不是自檢就不放桌面", _r.finish("正常結束", {}), None)
+with zipfile.ZipFile(_r.kept) as z:
+    _names = z.namelist()
+    _idx = z.read([n for n in _names if n.endswith("畫面紀錄.txt")][0]).decode("utf-8")
+check("沒出問題也留一份在紀錄資料夾，有每一步的畫面和說明",
+      (any("/畫面/0001_" in n for n in _names), "點 魚桶 生產" in _idx), (True, True))
+_im = cv2.imdecode(np.frombuffer(zipfile.ZipFile(_r.kept).read(
+    [n for n in _names if "/畫面/" in n][0]), np.uint8), cv2.IMREAD_COLOR)
+check("畫面縮小存（寬 640）", _im.shape[1], R.FRAME_W)
+_made = [_r.kept]
+for _ in range(8):
+    _x = R.Report(rtmp, logp)
+    _x.finish("正常結束", {})
+    _made.append(_x.kept)
+_kept = sorted(os.listdir(os.path.join(rtmp, "紀錄")))
+check("紀錄資料夾只留最近 6 次", len(_kept), R.KEEP)
+check("留下來的是最新的那 6 次", _kept, sorted(os.path.basename(m) for m in _made[-R.KEEP:]))
+check("回報底下的工作資料夾也只留 6 個", len(os.listdir(os.path.join(rtmp, "回報"))), R.KEEP)
 shutil.rmtree(rtmp, ignore_errors=True)
 
 
@@ -975,7 +994,8 @@ def run(game, *argv):
         patch(R, "PACK_DIR", desk)
         patch(R, "REVEAL", False)
         B.running = True
-        B.main(list(argv))
+        # 舊的情境測的是拖曳合成（--drag）；自動合成的情境自己帶 --auto-merge
+        B.main(list(argv) if "--auto-merge" in argv else ["--drag"] + list(argv))
         for fn in sorted(os.listdir(desk)) if os.path.isdir(desk) else ():
             with zipfile.ZipFile(os.path.join(desk, fn)) as z:
                 game.packed[fn] = z.namelist()
@@ -1230,9 +1250,9 @@ check("Z：第一張截圖就失敗也打包、有通知",
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=0)
 log = run(game, "--no-generate", "--max-actions", "1")
 # 滑訂單列的截圖每次都留（實機上滑得對不對還在確認），除此之外沒有問題畫面
-check("W：做滿動作數正常結束，只留滑訂單列的截圖",
+check("W：做滿動作數正常結束，問題截圖只有滑訂單列的（另外是每一步的畫面紀錄）",
       {n.split("/")[1] for names in game.packed.values() for n in names},
-      {"run.log", "摘要.txt", "10_訂單列滑動"})
+      {"run.log", "摘要.txt", "10_訂單列滑動", "畫面", "畫面紀錄.txt"})
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)})
 log = run(game, "--dry-run")
 check("W：乾跑一定打包", len(game.packed), 1)
@@ -1579,9 +1599,12 @@ def _auto(ps, orders, keep=None, energy=100):
     return P.plan_auto(pcs, [rc for rc in _all if rc not in pcs], orders, energy, keep=keep)
 
 
-check("二進位：0 個單位要 4、5 級 → 加到 24", P._target_units(0, [4, 5]), 24)
-check("二進位：已經有 7 個（1、2、3 級）要 4 級 → 加到 8", P._target_units(7, [4]), 8)
-check("二進位：有 19 個（5、2、1 級）要 4 級 → 加到 24", P._target_units(19, [4]), 24)
+check("模擬：空的要 4、5 級 → 點 24 下", P._units_needed({}, [4, 5], 9), 24)
+check("模擬：有 1、2、3 級要 4 級 → 點 1 下", P._units_needed({1: 1, 2: 1, 3: 1}, [4], 9), 1)
+check("模擬：有 5、2、1 級要 4 級 → 點 5 下", P._units_needed({5: 1, 2: 1, 1: 1}, [4], 9), 5)
+check("模擬：開工前留著兩個 2 級，要 3 級 → 點 2 下（不是 0）",
+      P._units_needed({2: 2}, [3], 9), 2)
+check("模擬：要的超過最高級 → 做不到", P._units_needed({}, [10], 9), None)
 _g = _pc((4, 3), "魚桶", 4)
 _a = _auto([_g, _pc((0, 0), "魚餅", 3)], [_od(30, ("魚丸", 4))])
 check("缺魚丸、棋盤有魚餅：點魚桶生產", (_a.kind, _a.at, _a.detail.get("generate")),
@@ -1595,6 +1618,20 @@ _a = _auto([_g], [_o1, _o2])
 check("沒在做的單：挑 CP 高的（+20 只要 2 下）", _a.order is _o2, True)
 _a = _auto([_g], [_o1, _o2], keep=P.order_sig(_o1))
 check("正在做的那張做得出來就繼續做，不換", _a.order is _o1, True)
+_u = wd.Order(reward=50, x=0)
+_a = _auto([_g], [_u, _od(30, ("魚丸", 4))])
+check("還沒讀到要什麼的單不當成湊齊：去做讀得到的那張", (_a.kind, _a.order.reward), ("tap", 30))
+_a = _auto([_g], [_u])
+check("只有還沒讀到的單：等，不是停", _a.kind, "wait")
+_a = _auto([_g, _pc((0, 0), "生魚片", 2), _pc((0, 1), "生魚片", 2)], [_od(30, ("魚餅", 3))])
+check("留著兩個生魚片、要魚餅：還要點（不是等交單）", (_a.kind, _a.at), ("tap", (4, 3)))
+_net = _pc((4, 4), "簡易打撈網", 5)
+_c = P.auto_cost(_od(30, ("淨化水", 3)), {}, [_net])
+check("沒有海水過濾器的水單：成本算「合出過濾器 + 點過濾器」，不是多好幾倍", _c < 40, True)
+_o = _od(30, ("魚丸", 4))
+_a = _auto([_g], [_o, _od(5, ("生魚片", 2))], keep=None)
+check("跳過的單不再做", P.plan_auto({_g.rc: _g}, [rc for rc in _all if rc != _g.rc],
+                                  [_o], 100, skip={P.order_sig(_o)}).kind, "stop")
 check("只合成交單的走法沒動：同樣的棋盤舊模式還是會拖", _plan(
     [_g, _pc((0, 0), "魚", 1), _pc((0, 1), "魚", 1)], [_od(30, ("生魚片", 2))]).kind, "drag")
 
@@ -1632,6 +1669,44 @@ log = run(game, "--auto-merge")
 check("要兩個一樣的：湊一個沒交就停下來說做不到", ("應該是要兩個" in log, "兩個一樣的" in reason(log)),
       (True, True))
 check("要兩個一樣的：只花了做一個的體力", 20 - game.energy, 8)
+
+# 遊戲自動交掉一張，補上來的單獎勵一樣、位置一樣：不能把它當成剛交掉的那張
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚餅", 3)]), (30, [("烤魚丸", 5)])], energy=20,
+                selected=(4, 3), later_orders=[(25, [("生魚片", 2)])])
+game.auto_merge = game.auto_submit = True
+log = run(game, "--auto-merge")
+check("自動交單後獎勵一樣的單補上來：照它真正要的做",
+      sorted(e for e in game.events if "deliver" in e), ["auto-deliver+25", "auto-deliver+30"])
+check("自動交單後獎勵一樣的單補上來：兩張都記到、沒誤判要兩個",
+      ("交了 2 張單" in log, "應該是要兩個" in log), (True, False))
+
+# 正在做的單在訂單列看不到的地方，被遊戲自動交掉：要知道，不能再幫它做一次
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(10, [("烤魚丸", 5)]), (11, [("烤魚", 6)]),
+                                       (12, [("香煎魚排", 7)]), (13, [("烤魚丸", 5)]),
+                                       (40, [("魚餅", 3)])], energy=12, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+log = run(game, "--auto-merge")
+check("看不到的單被自動交掉：程式知道", ("訂單 +40 被遊戲自動交掉了" in log,
+                                        [e for e in game.events if "deliver" in e]),
+      (True, ["auto-deliver+40"]))
+check("看不到的單被自動交掉：沒有再幫它做一次魚餅", log.count("訂單 +40 還差"), 4)
+
+# 開工前留著兩個生魚片（還沒開自動合成時的），要魚餅：點兩下就有，不能乾等
+game = FakeGame({(4, 3): ("魚桶", 4), (0, 0): ("生魚片", 2), (0, 1): ("生魚片", 2)},
+                [(30, [("魚餅", 3)])], energy=20, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+log = run(game, "--auto-merge")
+check("留著兩個一樣的：點 2 下就交掉", ([e for e in game.events if "deliver" in e],
+                                       20 - game.energy), (["auto-deliver+30"], 2))
+
+# 生產器生的跟表上不一樣（掉落表寫錯）：點了遠比估的多還沒出來，就跳過，不要把體力點光
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚餅", 3)])], energy=40, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+game.gen_output = ("粗紙", 1)
+log = run(game, "--auto-merge")
+check("生不出來：點到上限就跳過、停下來說", ("先跳過這張" in log, "做不出來" in reason(log)),
+      (True, True))
+check("生不出來：沒有把 40 點體力點光", 40 - game.energy <= 16, True)
 
 print()
 if fails:
