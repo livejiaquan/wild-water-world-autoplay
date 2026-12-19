@@ -31,6 +31,6 @@ case "$pick" in
 esac
 
 echo
-echo "每次的紀錄存在 waterbot/out/workshop/紀錄（留最近 30 次）；出問題時 Finder 會把那個 zip 選起來，用 AirDrop 傳給開發者就好。"
+echo "每次的紀錄存在 waterbot/out/workshop/紀錄（留最近 30 次）；要回報問題時，把那次日期時間的 zip 用 AirDrop 傳給開發者就好。"
 echo "按 Enter 關閉視窗。"
 read -r

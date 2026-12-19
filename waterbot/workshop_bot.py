@@ -1947,7 +1947,7 @@ def main(argv=None):
                         notify("工坊停下來了", "遊戲視窗太小、字讀不清楚，請把視窗拉大再開")
                         reason = "遊戲視窗太小，請拉大再開"
                     elif bot.geom_bad:
-                        notify("工坊停下來了", "棋盤位置自檢一直沒過，請把 Finder 選起來的那個 zip 傳給開發者")
+                        notify("工坊停下來了", "棋盤位置自檢一直沒過，請把紀錄資料夾裡最新的 zip 傳給開發者")
                         reason = "棋盤位置自檢一直沒過"
                     else:
                         notify("工坊停下來了", "看不到工坊棋盤，請切回家園工坊")
@@ -2128,7 +2128,7 @@ def pack(report, reason, stats, always=False):
         print(f"\n這次的完整紀錄（含每一步的畫面）存在：{report.kept}"
               f"（只留最近 {R.KEEP} 次，介面右下角「紀錄資料夾」→ workshop → 紀錄）")
     if path:
-        print("要回報問題的話，把這個 zip 用 AirDrop 傳給開發者就好（Finder 已經把它選起來了）。")
+        print("要回報問題的話，把這個 zip 用 AirDrop 傳給開發者就好（在紀錄資料夾裡，檔名是這次的日期時間）。")
     return path
 
 

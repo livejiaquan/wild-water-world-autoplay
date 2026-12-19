@@ -1,8 +1,7 @@
 """每次執行都留紀錄：做每個動作前的畫面、出問題的截圖、這次的 run.log。
 
 收工時打包成一個 zip 放在 out/workshop/紀錄/，只留最近 KEEP 次（舊的自動刪掉）。
-不放桌面（每次一個會越堆越多）；出問題停下來的那次，在 Finder 裡把那個 zip 選起來，
-方便她直接 AirDrop 過來。
+不放桌面、也不會跳出 Finder 視窗，只靜靜存在資料夾裡；要回報時再到資料夾裡拿。
 打開就知道是哪一種問題、當時畫面長怎樣、程式在想什麼，沒出問題的那幾次也能回頭查。
 只截遊戲視窗（跟程式平常看的是同一張），不會拍到桌面或其他 App。
 
@@ -17,7 +16,6 @@
 import json
 import os
 import shutil
-import subprocess
 import time
 import zipfile
 from datetime import datetime
@@ -41,7 +39,6 @@ KINDS = {
 PER_KIND = 10       # 每種最多存幾張（一整晚出同一個錯不要塞爆硬碟）
 GAP = 5.0           # 同一種至少隔幾秒才再存
 PNG_FIRST = 3       # 每種前幾張存 PNG（顏色、細節不失真），之後存 JPEG 省空間
-REVEAL = True       # 出問題時在 Finder 裡把 zip 選起來，方便直接 AirDrop
 KEEP = 30           # 紀錄資料夾留最近幾次的 zip（每次執行一個）
 WORK_KEEP = 3       # 回報/ 底下沒打包的工作資料夾留幾個（內容 zip 裡都有）
 FRAME_W = 640       # 畫面紀錄縮到多寬（像素）
@@ -137,7 +134,7 @@ class Report:
     def finish(self, reason, stats, always=False):
         """寫摘要、附上這次的紀錄，打包成 zip 存進紀錄資料夾（只留最近 KEEP 次）。
 
-        出了問題（存過問題截圖）或 always，在 Finder 裡把它選起來並回傳路徑；沒有就回傳 None。"""
+        出了問題（存過問題截圖）或 always，回傳 zip 的路徑（收工訊息會提）；沒有就回傳 None。"""
         os.makedirs(self.dir, exist_ok=True)
         took = datetime.now() - self.started
         lines = [f"開始：{self.started:%Y-%m-%d %H:%M:%S}",
@@ -161,11 +158,6 @@ class Report:
         self.prune()
         if not self.count and not always:
             return None
-        if REVEAL:
-            try:
-                subprocess.run(["open", "-R", self.kept], capture_output=True, timeout=5)
-            except Exception:       # noqa: BLE001 — 打不開 Finder 不影響
-                pass
         return self.kept
 
     def _zip(self, dest):

@@ -293,7 +293,6 @@ check("同一種太密（隔不到 5 秒）就不存", rep_.add("drag_fail", bla
 check("同一種最多存 10 張", sum(1 for p in saved if p), R.PER_KIND)
 check("前 3 張存 PNG、之後存 JPEG", [os.path.splitext(p)[1] for p in saved[2:4]], [".png", ".jpg"])
 rep_.add("mismatch", blank, note="點 (0,2) 選到 (0,3)")
-R_REVEAL, R.REVEAL = R.REVEAL, False
 zpath = rep_.finish("測試", {"合成": 3})
 check("有問題：回傳紀錄資料夾裡那份（不放桌面）", os.path.dirname(zpath), os.path.join(rtmp, "紀錄"))
 with zipfile.ZipFile(zpath) as z:
@@ -308,7 +307,7 @@ check("摘要寫了停下來的原因和每種幾張", ("測試" in summary, "5_
 check("附上的 run.log 只有這次的", ("這次" in runlog, "上一次" in runlog), (True, False))
 _r = R.Report(rtmp, logp)
 _r.frame(np.zeros((1600, 1100, 3), np.uint8), "點 魚桶 生產")
-check("沒出問題又不是自檢：不在 Finder 裡跳出來", _r.finish("正常結束", {}), None)
+check("沒出問題又不是自檢：不回傳（收工訊息不提回報）", _r.finish("正常結束", {}), None)
 with zipfile.ZipFile(_r.kept) as z:
     _names = z.namelist()
     _idx = z.read([n for n in _names if n.endswith("畫面紀錄.txt")][0]).decode("utf-8")
@@ -327,7 +326,6 @@ check("紀錄資料夾只留最近 30 次", len(_kept), R.KEEP)
 check("留下來的是最新的那 30 次", _kept, sorted(os.path.basename(m) for m in _made[-R.KEEP:]))
 check("回報底下的工作資料夾只留 3 個（內容 zip 裡都有）",
       len(os.listdir(os.path.join(rtmp, "回報"))), R.WORK_KEEP)
-R.REVEAL = R_REVEAL
 shutil.rmtree(rtmp, ignore_errors=True)
 
 
@@ -1013,7 +1011,6 @@ def run(game, *argv):
         patch(W, "check_geometry", game.check_geometry)
         patch(W, "tray_sig", game.tray_sig)
         desk = os.path.join(tmp, "紀錄")     # 每次執行都會留一個 zip
-        patch(R, "REVEAL", False)
         B.running = True
         # 舊的情境測的是拖曳合成（--drag）；自動合成的情境自己帶 --auto-merge
         B.main(list(argv) if "--auto-merge" in argv else ["--drag"] + list(argv))
