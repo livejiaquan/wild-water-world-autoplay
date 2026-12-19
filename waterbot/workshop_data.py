@@ -56,9 +56,9 @@ PRODUCES = {
 # 先猜主產物 0.7、副產物 0.3，跑的時候把實際生出來的記下來（observe），越跑越準。
 PRIOR_MAIN, PRIOR_BY = 0.7, 0.3
 # 會用完的生產器：點幾次就消失，要用它那條鏈的低級品再合一台（低級品可以合成，不算生產器）。
-# 她 12/8 的海水過濾器（已經用過）點 5 下就沒了，全新的能點幾次還不知道，先猜 10，
-# bot 自己合出來的那台用完時會記下實際次數（OBSERVED["#uses"]）。
-USES = {"玻璃": 10}
+# 她 12/20：全新的海水過濾器點 12 下就沒了（連續四台都是 12）。
+# 用完時會記下實際次數（OBSERVED["#uses"]），之後以實際的為準。
+USES = {"玻璃": 12}
 PRIOR_TAPS = 8          # 猜的值當成「看過 8 次」的份量，實際次數多了就以實際為主
 OBSERVED = {}           # 生產器鏈 -> {"taps": 次數, 產物鏈: 累計單位}
 
@@ -68,6 +68,15 @@ def observe(gen_chain, chain, n_units):
     o = OBSERVED.setdefault(gen_chain, {"taps": 0})
     o["taps"] += 1
     o[chain] = o.get(chain, 0) + n_units
+
+
+def observe_many(gen_chain, taps, units_by_chain):
+    """記一批：gen_chain 的生產器點了 taps 下，各條鏈多了幾個 1 級單位。
+    開著自動合成時用：合成不改變總數，所以點之前、點之後的總數差就是生出來的。"""
+    o = OBSERVED.setdefault(gen_chain, {"taps": 0})
+    o["taps"] += taps
+    for c, n in units_by_chain.items():
+        o[c] = o.get(c, 0) + n
 
 
 def uses(gen_chain):

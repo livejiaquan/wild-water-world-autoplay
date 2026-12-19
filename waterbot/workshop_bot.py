@@ -27,9 +27,11 @@
 每一步的畫面和出問題的截圖存起來，收工時打包成 zip 放 out/workshop/紀錄（留最近 30 次，workshop_report.py）。
 """
 import argparse
+import csv
 import json
 import os
 import signal
+import sys
 import time
 from collections import Counter
 from datetime import datetime, timedelta
@@ -55,6 +57,9 @@ NAMES_FILE = "學到的名字.json"   # 放在 OUT 裡：跑的時候學到的�
 RECORD_FILE = os.path.join(os.path.dirname(HERE), "工坊紀錄.txt")
 RECORD_HEAD = (pad("時間", 20) + pad("花的體力", 12) + pad("交單", 10) + pad("家園幣", 12)
                + "每點體力換幾個\n", "-" * 68 + "\n")
+ORDERS_CSV = "訂單紀錄.csv"       # 放在 OUT 裡：每交一張單記一列（預估 vs 實際，拿來校正估算）
+ORDERS_HEAD = ["交單時間", "家園幣", "要什麼", "開始時預估體力", "實際花的體力", "預估差多少",
+               "各生產器點幾下", "花了幾分鐘", "怎麼交的"]
 RATES_FILE = "生產紀錄.json"     # 放在 OUT 裡：每種生產器實際生出什麼（估體力用，越跑越準）
 DRY_STOP = 10           # 連續生產幾次都沒有任何合成或交單就停（體力在白花）
 KNOWN_MAX = 40          # 用托盤樣子記住的訂單最多幾筆
@@ -106,7 +111,9 @@ AUTO_SETTLE = 3.0       # 生產完最多等幾秒讓遊戲自己合完（她的
 AUTO_STEP = 0.3         # 等的時候隔多久看一次棋盤
 AUTO_DUP_STOP = 2       # 連續幾次生出來的東西旁邊有一樣的卻沒被合掉，就當成遊戲沒開自動合成
 AUTO_NEED_TWO = 30      # 東西都有了卻一直沒交，幾秒後才當成「要兩個一樣的」（遊戲自動交單可能有延遲）
-BATCH_GAP = 0.6         # 連點生產器，每下之間隔幾秒（讓生出來的東西飛到位）
+BATCH_GAP = 0.7         # 連點生產器，每下之間隔幾秒（讓生出來的東西飛到位），之後自己調
+BATCH_GAP_MIN, BATCH_GAP_MAX = 0.5, 1.2
+PIN_EVERY = 10          # 介面頂端「目前的目標」：同一張單每花幾點體力更新一次
 AUTO_TAPS_EXTRA = 10    # 一張單點的次數超過 max(估的 3 倍, 估的 + 這個) 還做不出來就先跳過
 
 running = True
@@ -227,6 +234,14 @@ class Bot:
         self.pending = None       # 有單被交掉、等重掃：(重掃前的訂單列, 當時掃過幾次)
         self.expect_done = False  # 剛剛連點的那幾下應該會把正在做的單做完
         self.merge_ok = False     # 親眼看過生出來的東西被遊戲自動合掉：之後才連點（沒開的話不白花）
+        self.batch_gap = BATCH_GAP    # 連點間隔：有幾下遊戲沒收到（體力沒扣）就放慢，都收到就慢慢加快
+        self.rate_pending = None  # 剛連點完、等棋盤讀完再算產率：(生產器鏈, 生了幾個, 點之前各鏈總數)
+        self.target_spent = 0     # 正在做的那張單已經花了幾點體力
+        self.target_plan = None   # 開始做這張單時：(預估總體力, 開始時間, 要什麼)
+        self.target_gens = Counter()  # 正在做的那張單：各生產器點了幾下（扣了幾點體力）
+        self.queue = []           # 估算清單上排在後面的單（家園幣），介面頂端「下一張」用
+        self.pinned = None        # 上次給介面頂端送的時候：((哪張單, 湊齊了沒), 已花多少)
+        self.stdout_tty = sys.stdout.isatty()
         self.scans = 0            # 完整掃過訂單列幾次
         self.stall_t = {}         # 自動合成模式：訂單 key -> 從什麼時候開始「東西都有了卻沒交」
         self.report = report      # 出問題時截圖分類存起來（workshop_report.Report）
@@ -671,7 +686,7 @@ class Bot:
         gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
         if self.auto:
             ranked = P.rank_auto(orders, P.items_of(self.pieces), gens,
-                                 self.target and self.target[0], self.skip)
+                                 self.target and self.target[0], self.skip, self.uses_left())
         else:
             ranked, _, _ = P.schedule(orders, P.items_of(self.pieces), gens)
         todo = [(c, o) for _, c, o in ranked if c is not None and c > 0]
@@ -689,7 +704,12 @@ class Bot:
                 stuck.append(f"+{o.reward}（{'、'.join(lack) or '?'}）")
         # 自動合成模式用內容認單（位置每次滑訂單列都會差一點，會一直重報）
         ident = P.order_sig if self.auto else self.order_key
-        key = (tuple(ident(o) for _, o in todo), tuple(stuck))
+        if self.auto:
+            # 只有「先做哪張」或「有哪些單」變了才重印（她 12/20 那次印了 110 次）
+            key = (todo and ident(todo[0][1]), tuple(sorted({repr(ident(o)) for _, o in todo})),
+                   tuple(sorted(set(stuck))))
+        else:
+            key = (tuple(ident(o) for _, o in todo), tuple(stuck))
         if key == self.goal or not (todo or stuck):
             return
         self.goal = key
@@ -710,22 +730,60 @@ class Bot:
         def what(o):
             return "、".join(f"{n.name}{n.level}" for n in o.needs) or "還沒讀到"
         lines, first = [], True
+        self.queue = []
         for cp, c, o in ranked:
             if c is None:
                 continue
             if c == 0:
                 lines.append(f"  +{o.reward}（{what(o)}）：東西都有了，等遊戲交")
                 continue
-            lines.append(f"  +{o.reward}（{what(o)}）：約 {c:.0f} 體力，CP {cp:.2f}"
-                         + ("  ← 先做這張" if first else ""))
+            spent = self.target_spent if self.target and self.target[0] == P.order_sig(o) else 0
+            total = spent + c
+            if not first:
+                self.queue.append(o.reward)
+            lines.append(f"  +{o.reward}（{what(o)}）：" + (
+                f"已花 {spent}、還要約 {c:.0f}，總共約 {total:.0f} 體力" if spent
+                else f"約 {c:.0f} 體力") + f"，CP {o.reward / max(total, 0.5):.2f}"
+                + ("  ← 先做這張" if first else ""))
             first = False
         unread = [o for _, c, o in ranked if c is None and not o.needs]
         if unread:
             lines.append("  還沒讀到要什麼：" + "、".join(f"+{o.reward}" for o in unread))
         if stuck:
             lines.append("  做不出來：" + "、".join(stuck))
-        self.log.say("訂單估算（CP = 家園幣 ÷ 體力，越高越划算；一次只做一張，做完再換）：\n"
+        self.log.say("訂單估算（CP = 家園幣 ÷ 整張單的體力，越高越划算；一次只做一張，做完再換）：\n"
                      + "\n".join(lines))
+
+    def pin_progress(self, act):
+        """圖形介面頂端固定那一行：正在做哪張、花了多少、還要多少、大概幾分鐘。
+        只在介面裡跑時送（介面讀「目前的目標：」那行釘在紀錄上方）；終端機版動作那行已經有這些數字，
+        也不寫進 run.log。介面也會把這行印進紀錄，所以換單、湊齊、每花 PIN_EVERY 點體力才送一次。"""
+        o = act.order
+        if o is None or self.stdout_tty or not (act.detail.get("generate") or act.detail.get("ready")):
+            return
+        what = "、".join(f"{n.name}{n.level}" for n in o.needs)
+        head = f"目前的目標：訂單 +{o.reward}（{what}）"
+        if act.detail.get("ready"):
+            text = head + "　東西都有了，等遊戲交單"
+        else:
+            spent, cost = self.target_spent, act.detail.get("cost") or 0.0
+            total = act.detail.get("total") or spent + cost
+            text = (head + f"　已花 {spent}／預估共 {total:.0f} 體力，還要約 {cost:.0f} 下")
+            t0 = self.target_plan[1] if self.target_plan else None
+            if t0 is not None and spent >= 3:
+                mins = (time.time() - t0) / spent * cost / 60
+                text += f"（約 {max(mins, 1):.0f} 分鐘）"
+            text += f"　CP {o.reward / max(total, 0.5):.2f}"
+        if self.energy is not None:
+            text += f"　體力 {self.energy}"
+        if self.queue:
+            text += "　下一張 +" + str(self.queue[0])
+        mark = (P.order_sig(o), bool(act.detail.get("ready")))
+        if self.pinned is not None and self.pinned[0] == mark and \
+                self.target_spent - self.pinned[1] < PIN_EVERY:
+            return
+        self.pinned = (mark, self.target_spent)
+        print(text, flush=True)
 
     def used_up(self, rc, gen):
         """會用完的生產器消失了：記下它點了幾下。自己合出來的那台是全新的，次數就是答案；
@@ -1035,9 +1093,18 @@ class Bot:
         """畫面上的訂單 + 掃訂單列時看過、現在捲走的訂單（標成 hidden）。"""
         vis = {self.order_key(o) for o in orders}
         out = list(orders)
+        # 畫面上每張單抵掉一張掃到的（掃訂單列時畫面上的也掃到了）。托盤長得一樣的優先，
+        # 其次內容一樣的：托盤多了綠勾樣子會變，她 12/20 的估算清單 +64、+70 各出現兩次
+        left = Counter(P.order_sig(o) for o in orders if o.needs)
         for k, h in self.hidden.items():
+            sig = P.order_sig(h) if h.needs else None
             if any(self.same_look(o.reward, getattr(o, "sig", None), h) for o in orders):
+                if left.get(sig):
+                    left[sig] -= 1
                 continue                    # 其實就在畫面上（位置對不上而已）
+            if sig is not None and left.get(sig):
+                left[sig] -= 1
+                continue
             if k not in vis and h.needs:
                 h.hidden, h.done_at, h.slots = True, None, []
                 out.append(h)
@@ -1188,6 +1255,7 @@ class Bot:
             return self.generate(act.at, act.detail.get("batch", 1))
         self.ledger = None          # 自己用掉、收進倉庫、交單：棋盤上的東西本來就會變少
         self.expect_done = False
+        self.rate_pending = None
         if act.kind == "tap":                       # 交單
             if not self.tap(*act.at, act.why):
                 return None
@@ -1243,9 +1311,13 @@ class Bot:
             return self.progress(self.fresh and self.empties(img) < before, "拿獎勵區")
         return None
 
-    def submitted(self, reward, rescan=True):
+    def submitted(self, reward, rescan=True, sig=None):
         """交掉一張單（自己按完成，或遊戲自動交）：記下來，訂單列重讀。
-        rescan=False：交掉之後已經重掃過訂單列了（遊戲自動交的，是重掃才確認的）。"""
+        rescan=False：交掉之後已經重掃過訂單列了（遊戲自動交的，是重掃才確認的）。
+        sig：交掉的是哪張（order_sig）；是正在做的那張就記一列預估 vs 實際。"""
+        if self.target is not None and self.target_plan is not None and \
+                (self.target[0] == sig if sig is not None else self.target[1] == reward):
+            self.log_order(reward, "遊戲自動交" if not rescan else "按完成")
         self.stats["交單"] += 1
         self.coins += reward
         self.dry = 0
@@ -1257,7 +1329,34 @@ class Bot:
         self.stall.clear()
         self.stall_t.clear()
         self.target, self.target_taps = None, 0
+        self.target_spent, self.target_plan = 0, None
         self.ledger, self.bar_before = None, None
+
+    def log_order(self, reward, how):
+        """交掉正在做的那張單：在訂單紀錄.csv 加一列（這次的紀錄 zip 裡也放一份）。"""
+        est, t0, what = self.target_plan
+        spent = self.target_spent
+        diff = f"{(est - spent) / spent:+.0%}" if spent else ""
+        row = [datetime.now().strftime("%Y-%m-%d %H:%M:%S"), reward, what, round(est), spent, diff,
+               " ".join(f"{k}×{v}" for k, v in self.target_gens.most_common()),
+               round((time.time() - t0) / 60, 1), how]
+        self.log.say(f"交了 +{reward} 這張：開始時估 {est:.0f} 體力，實際花 {spent}"
+                     + ((f"（估得{'多' if est > spent else '少'}了 {abs(est - spent) / spent:.0%}）"
+                         if round(est) != spent else "（剛好）") if spent else "")
+                     + f"，做了 {row[7]} 分鐘")
+        dirs = [OUT] + ([self.report.dir] if self.report is not None else [])
+        for d in dirs:
+            try:
+                path = os.path.join(d, ORDERS_CSV)
+                new = not os.path.exists(path)
+                os.makedirs(d, exist_ok=True)
+                with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+                    w = csv.writer(f)
+                    if new:
+                        w.writerow(ORDERS_HEAD)
+                    w.writerow(row)
+            except OSError as ex:
+                self.log.line(f"  [記訂單紀錄失敗] {ex}")
 
     def follow(self, act):
         """自動合成模式：記下正在做哪張單、為它點了幾下。點了遠比估的多還沒做出來
@@ -1269,7 +1368,11 @@ class Bot:
         if self.target is None or self.target[0] != sig:
             self.target = (sig, o.reward)
             self.target_taps = 0
+            self.target_spent = 0
             self.target_est = act.detail.get("cost") or 0.0
+            self.target_gens = Counter()
+            self.target_plan = (self.target_est, time.time(),
+                                "、".join(f"{n.name}{n.level}" for n in o.needs))
         if not act.detail.get("generate"):
             return False
         self.target_taps += 1
@@ -1303,7 +1406,7 @@ class Bot:
             gone = before - sigs
             for sig in gone.elements():
                 self.log.say(f"訂單 +{sig[0]} 被遊戲自動交掉了")
-                self.submitted(sig[0], rescan=False)
+                self.submitted(sig[0], rescan=False, sig=sig)
             if not gone:
                 self.log.line("  棋盤上訂單要的東西變少了，訂單列卻沒少單（可能是被合到蜘蛛網上）")
             self.ledger, self.bar_before = None, sigs
@@ -1315,11 +1418,12 @@ class Bot:
         dropped = prev is not None and any(now.get(c, 0) < t for c, t in prev.items())
         # 連點生產器那幾秒內，最後一樣東西做出來就被遊戲交掉了：前後都看不到它，總數也可能沒少。
         # 這次連點本來就該做完那張單，點完卻沒湊齊、那張單也不在畫面上，就重掃確認
+        self.learn_rates(dropped)
         expect, self.expect_done = self.expect_done, False
         if expect and not dropped and self.target is not None:
             tgt = next((o for o in orders if P.order_sig(o) == self.target[0]), None)
             gens = [p for p in self.pieces.values() if p.gen and p.kind is not None]
-            done = tgt is not None and P.auto_cost(tgt, items, gens) == 0
+            done = tgt is not None and P.auto_cost(tgt, items, gens, self.uses_left()) == 0
             dropped = not done and (tgt is None or tgt.hidden)
         if not dropped or self.bar_before is None:
             if sigs is not None:
@@ -1332,6 +1436,36 @@ class Bot:
         self.scan_due = True
         self.log.line("  訂單要的東西從棋盤上少了，可能是遊戲自動交單：重掃訂單列確認")
         return True
+
+    def chain_totals(self, chains):
+        """各條鏈棋盤上總共幾個 1 級單位（蜘蛛網底下的不算；玻璃這種算生產器的也算）。"""
+        allp = {rc: p for rc, p in self.pieces.items() if p.kind is not None}
+        return {c: P._chain_on_board(allp, c)[0] for c in chains}
+
+    def uses_left(self):
+        """會用完的生產器還能點幾下：{格子: 次數}。"""
+        out = {}
+        for rc, p in self.pieces.items():
+            if p.gen and p.kind is not None and p.kind.chain in wd.USES:
+                out[rc] = max(wd.uses(p.kind.chain) - self.taps_on.get(rc, 0), 1)
+        return out
+
+    def learn_rates(self, dropped):
+        """連點完、變了的格子都讀過之後：各條鏈的總數多了多少，就是這幾下生出來的。
+        中間有單被交掉（總數變少）就不算，免得把交掉的算成沒生出來。"""
+        if self.rate_pending is None:
+            return
+        gen_chain, made, before = self.rate_pending
+        self.rate_pending = None
+        if dropped:
+            return
+        now = self.chain_totals(before)
+        got = {c: now[c] - t for c, t in before.items()}
+        if any(v < 0 for v in got.values()) or sum(got.values()) > made:
+            return                          # 對不起來（被合到蜘蛛網上、有東西沒認出來）：不記
+        wd.observe_many(gen_chain, made, got)
+        self.log.line(f"  產率：{gen_chain} 生產器 {made} 下 → "
+                      + "、".join(f"{c} {v} 個" for c, v in got.items()))
 
     def reread(self, pre, img, skip):
         """自動合成模式：動作之後有變的格子，點來重新讀名字。"""
@@ -1535,11 +1669,15 @@ class Bot:
             return None
         gen = self.pieces.get(rc)
         e0 = self.energy
+        # 學產率只學「這一級已經會出所有產物」的生產器：4 級魚桶還不出魚皮，記成 0 會把 5 級的拉低
+        prods = wd.PRODUCES.get(gen.kind.chain, []) if gen is not None and gen.kind is not None else []
+        outs = [c for c, _ in prods] if prods and all(gen.kind.level >= lv for _, lv in prods) else []
+        totals0 = self.chain_totals(outs)
         if not self.tap_cell(rc, "生產" if n == 1 else f"生產 1/{n}"):
             return None
         done = 1
         while done < n and running:
-            time.sleep(BATCH_GAP)
+            time.sleep(self.batch_gap)
             try:
                 still = W.is_selected(grab(self.win), self.grid, rc)
             except Exception:               # noqa: BLE001 — 截不到圖：先停，交給主迴圈
@@ -1563,12 +1701,26 @@ class Bot:
         gone = rc in now_empty and bool(was_empty - now_empty)
         # 自動合成：生出來的東西可能馬上合進原本的那一個，空格數不變，但有格子變了
         changed = self.changed_cells(pre, img, rc) if self.auto and self.fresh else set()
-        if self.fresh and (len(now_empty) < before or gone or changed):
-            e1 = W.read_energy(items, self.grid)
+        e1 = W.read_energy(items, self.grid) if self.fresh else None
+        # 體力有扣就是有生：最後一下剛好湊齊、遊戲馬上交掉，棋盤可能跟點之前一模一樣
+        paid = e0 is not None and e1 is not None and 0 < e0 - e1 <= done
+        if self.fresh and (len(now_empty) < before or gone or changed or paid):
             made = e0 - e1 if e0 is not None and e1 is not None and 0 < e0 - e1 <= done else done
             if done > 1:
-                self.log.line(f"  連點 {done} 下，生了 {made} 個")
+                # 她 12/20：隔 0.6 秒連點 10 下，體力只扣 7（畫面上 155→148→141），有 3 下遊戲沒收到
+                lost = done - made
+                old = self.batch_gap
+                self.batch_gap = min(old + 0.15, BATCH_GAP_MAX) if lost else \
+                    max(old - 0.05, BATCH_GAP_MIN)
+                self.log.line(f"  連點 {done} 下，體力扣了 {made}"
+                              + (f"（{lost} 下遊戲沒收到，間隔 {old:.2f} → {self.batch_gap:.2f} 秒）"
+                                 if lost else ""))
                 self.target_taps += made - 1        # follow() 已經算了第一下
+            self.target_spent += made
+            if gen is not None:
+                self.target_gens[gen.name] += made
+            if self.auto and outs and made:
+                self.rate_pending = (gen.kind.chain, made, totals0)
             if e1 is not None:
                 self.energy = e1
             self.stats["生產"] += made
@@ -1581,11 +1733,12 @@ class Bot:
                         self.must_read.add(c)
                 self.fresh_cells = changed - now_empty
             # 自動合成合過的不記：落在新格子上的可能已經是合過的高級品，會把產量記多
+            # （自動合成模式改用「總數不變」學產率，見 board_check）
             if len(new) == 1 and done == 1 and gen is not None and gen.kind is not None \
-                    and (not self.auto or changed == new):
+                    and not self.auto:
                 self.born[new.pop()] = gen.kind.chain
             if gen is not None and gen.kind is not None and gen.kind.chain in wd.USES:
-                self.taps_on[rc] = self.taps_on.get(rc, 0) + 1
+                self.taps_on[rc] = self.taps_on.get(rc, 0) + made
                 if gone:
                     self.used_up(rc, gen)
             # 自動合成模式：生出來的東西被合掉（空格沒變少）就算有合成
@@ -2009,9 +2162,11 @@ def main(argv=None):
                                   reward_waiting=W.reward_badge(img, bot.grid),
                                   can_generate=bot.can_generate, selected=bot.selected,
                                   nouse=bot.nouse, keep=bot.target and bot.target[0],
-                                  skip=bot.skip, batch_max=P.BATCH_MAX if bot.merge_ok else 1)
+                                  skip=bot.skip, batch_max=P.BATCH_MAX if bot.merge_ok else 1,
+                                  left=bot.uses_left(), spent=bot.target_spent)
                 if bot.follow(act):
                     continue                    # 這張點太多下還做不出來，跳過，重新挑
+                bot.pin_progress(act)
             else:
                 act = P.plan(bot.pieces, empties, wood, orders, bot.energy,
                              warehouse_full=bot.warehouse_full,

@@ -7,6 +7,8 @@
 
     ./waterbot/.venv/bin/python tests/test_workshop.py
 """
+import csv
+import io
 import itertools
 import os
 import re
@@ -610,6 +612,8 @@ class FakeGame:
         self.lost_tray_taps = 0     # 接下來幾次點托盤上的東西，遊戲沒收到（不跳圖鑑）
         self.auto_merge = False     # 遊戲開了「自動合成棋子」：一樣的兩個一碰面就合掉
         self.auto_submit = False    # 遊戲開了「自動提交需求」：湊齊的單自己交掉
+        self.lose_gen_taps = set()  # 第幾次點生產器（從 1 數）遊戲沒收到（點太快）
+        self.gen_taps = 0
 
     # ---- 畫面
     def order_pos(self, i):
@@ -849,6 +853,9 @@ class FakeGame:
             self.selected = rc
             return
         if k.kind == "gen":
+            self.gen_taps += 1
+            if self.gen_taps in self.lose_gen_taps:
+                return
             if self.energy <= 0:
                 self.popup = "energy"
                 return
@@ -1021,6 +1028,8 @@ def run(game, *argv):
                                           if n.endswith("/run.log")][0]).decode("utf-8")
         rec = os.path.join(tmp, "工坊紀錄.txt")
         game.record = open(rec, encoding="utf-8").read() if os.path.exists(rec) else None
+        oc = os.path.join(tmp, B.ORDERS_CSV)
+        game.orders_csv = open(oc, encoding="utf-8-sig").read() if os.path.exists(oc) else None
         with open(os.path.join(tmp, "run.log"), encoding="utf-8") as f:
             return f.read()
     finally:
@@ -1597,6 +1606,19 @@ try:
 finally:
     W.read_cells = _old_rc
 
+print("\n── 估算清單：畫面上的單跟掃到的同一張，托盤多了綠勾也不重複列 ──")
+_b = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
+_b.grid = W.Grid(112.0, 234.0, 69.0, 69.0)
+_seen64 = _od(64, ("衣服", 5), ("海藻酒", 7))
+_seen64.sig, _seen64.key = np.zeros(8), (64, 9)
+_seen12 = _od(12, ("衣服", 5), ("魚丸", 4))
+_seen12.sig, _seen12.key = np.zeros(8), (12, 30)
+_b.hidden = {(64, 9): _seen64, (12, 30): _seen12}
+_now64 = _od(64, ("衣服", 5), ("海藻酒", 7))
+_now64.x, _now64.sig = 200, np.ones(8)          # 托盤長得不一樣了（綠勾）、位置也差一格
+_out = _b.with_hidden([_now64])
+check("同一張 +64 只列一次，捲走的 +12 照樣列", sorted(o.reward for o in _out), [12, 64])
+
 print("\n── 滑訂單列對不起來：有滑過就一定滑回最左邊 ──")
 game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("生魚片", 2)]), (18, [("魚", 1)]),
                                        (44, [("魚餅", 3)]), (16, [("魚丸", 4)])], energy=0)
@@ -1646,6 +1668,32 @@ check("留著兩個生魚片、要魚餅：還要點（不是等交單）", (_a.
 _net = _pc((4, 4), "簡易打撈網", 5)
 _c = P.auto_cost(_od(30, ("淨化水", 3)), {}, [_net])
 check("沒有海水過濾器的水單：成本算「合出過濾器 + 點過濾器」，不是多好幾倍", _c < 40, True)
+# 她 12/20：海藻酒7 要 64 個水，一台過濾器點 12 下就沒了，再合一台要點打撈網 16 下。
+# 以前只算第一台：整張估 81 體力、實際 158
+_fil = _pc((0, 0), "海水過濾器", 5)
+_wine = _od(64, ("海藻酒", 7))
+_c = P.auto_cost(_wine, {}, [_net, _fil])
+check("64 個水、一台全新過濾器：64 下 + 再合 5 台 × 16 = 144", round(_c), 144)
+_c = P.auto_cost(_wine, {}, [_net, _fil], left={(0, 0): 4})
+check("這台只剩 4 下：要再合 5 台（4 + 5×12 = 64）", round(_c), 144)
+_c = P.auto_cost(_wine, {}, [_net, _fil], left={(0, 0): 3})
+check("只剩 3 下：要再合 6 台", round(_c), 64 + 6 * 16)
+_c = P.auto_cost(_od(10, ("淡水", 2)), {}, [_net, _fil], left={(0, 0): 5})
+check("水夠用（2 個，這台還有 5 下）：不用重做", round(_c), 2)
+_a = P.plan_auto({_net.rc: _net, _fil.rc: _fil}, [rc for rc in _all if rc not in (_net.rc, _fil.rc)],
+                 [_wine], 100, left={(0, 0): 4})
+check("點過濾器連點，但不超過它還能點的次數", (_a.at, _a.detail["batch"]), ((0, 0), 4))
+_a = P.plan_auto({_net.rc: _net}, [rc for rc in _all if rc != _net.rc], [_wine], 100)
+check("沒有過濾器：點打撈網連點到剛好合出一台（16 下，最多 10）",
+      (_a.at, _a.detail["batch"], _a.detail["finish"]), ((4, 4), 10, False))
+_a = P.plan_auto({_net.rc: _net, (0, 0): _pc((0, 0), "海水提取器", 4)},
+                 [rc for rc in _all if rc not in (_net.rc, (0, 0))], [_wine], 100)
+check("已經有海水提取器：只差 8 下", _a.detail["batch"], 8)
+_a = P.plan_auto({_net.rc: _net, _fil.rc: _fil}, [rc for rc in _all if rc not in (_net.rc, _fil.rc)],
+                 [_wine], 100, keep=P.order_sig(_wine), spent=40)
+check("動作那行顯示整張的總體力（已花 + 還要），CP 用總數算",
+      ("總共約 184 體力（已花 40）" in _a.why, "CP 0.35" in _a.why), (True, True))
+
 _o = _od(30, ("魚丸", 4))
 _a = _auto([_g], [_o, _od(5, ("生魚片", 2))], keep=None)
 check("跳過的單不再做", P.plan_auto({_g.rc: _g}, [rc for rc in _all if rc != _g.rc],
@@ -1664,6 +1712,34 @@ check("自動合成＋自動提交：一次都沒拖曳", game.drags, 0)
 check("自動合成＋自動提交：體力剛好花 12（4 + 8，沒有合過頭）", 20 - game.energy, 12)
 check("自動合成＋自動提交：程式知道交了兩張、拿到 50", ("交了 2 張單，拿到 50 家園幣" in log), True)
 check("自動合成＋自動提交：沒有亂點", game.bad, [])
+_rows = list(csv.reader(io.StringIO(game.orders_csv or "")))
+check("訂單紀錄.csv：表頭 + 兩張單，每張記預估和實際體力",
+      (len(_rows), _rows[0][:5] if _rows else None, sorted((r[1], r[3], r[4]) for r in _rows[1:])),
+      (3, B.ORDERS_HEAD[:5], [("20", "4", "4"), ("30", "8", "8")]))
+check("訂單紀錄.csv 也放進這次的紀錄 zip", any(n.endswith("/訂單紀錄.csv")
+                                          for names in game.packed.values() for n in names), True)
+check("交單時說預估和實際差多少", "交了 +30 這張：開始時估 8 體力，實際花 8" in log, True)
+
+# 圖形介面頂端：自動合成模式也送「目前的目標：」那行（介面才釘得上去），不寫進 run.log
+_pins = []
+_old_print = B.print if hasattr(B, "print") else None
+B.print = lambda *a, **k: _pins.append(" ".join(map(str, a)))
+try:
+    game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)]), (20, [("魚餅", 3)])], energy=20,
+                    selected=(4, 3))
+    game.auto_merge = game.auto_submit = True
+    _tty = B.sys.stdout.isatty
+    B.sys.stdout.isatty = lambda: False
+    log = run(game, "--auto-merge")
+finally:
+    B.sys.stdout.isatty = _tty
+    del B.print
+_goal = [p for p in _pins if p.startswith("目前的目標：")]
+check("介面頂端：送了正在做哪張、已花／預估、CP、下一張",
+      any("訂單 +20（魚餅3）　已花 0／預估共 4 體力，還要約 4 下　CP 5.00" in p and "下一張 +30" in p
+          for p in _goal), True)
+check("介面頂端：換單才再送（不是每一下都送）", len(_goal) <= 4, True)
+check("介面頂端那行不寫進 run.log", "目前的目標：" in log, False)
 
 # 自動合成開著、自動提交沒開：湊齊了程式自己按完成
 game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)])], energy=12, selected=(4, 3))
@@ -1751,6 +1827,27 @@ game.auto_merge = True
 log = run(game, "--auto-merge", "--dry-run")
 check("兩樣東西的單：讀到兩樣", "訂單 +30：魚餅（3級）、鹹魚（4級）" in log, True)
 check("兩樣東西的單：最多點 5 下托盤（不點左邊 17%）", log.count("看訂單 +30 要什麼") <= 5, True)
+
+# 學產率：開著自動合成，連點前後各條鏈的總數差就是生出來的（5 級才會出所有產物）
+game = FakeGame({(4, 3): ("鹹魚風乾機", 5)}, [(30, [("魚丸", 4)])], energy=20, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+wd.OBSERVED.clear()
+log = run(game, "--auto-merge")
+_o = wd.OBSERVED.get("魚鉤", {})
+# 最後一批湊齊就被交掉（總數變少），那批不算；前面的每一下都生一個魚
+check("自動合成下也學得到產率（每下一個魚、魚皮 0；交單那批不算）",
+      (_o.get("taps", 0) > 0, _o.get("魚") == _o.get("taps"), _o.get("魚皮")), (True, True, 0))
+check("最後一下湊齊、馬上被交掉：不算「點了沒反應」", "畫面沒變" in log, False)
+wd.OBSERVED.clear()
+
+# 連點太快、有幾下遊戲沒收到：體力扣得比點的少，下一批放慢
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4)]), (60, [("魚丸", 4), ("魚餅", 3)])],
+                energy=30, selected=(4, 3))
+game.auto_merge = game.auto_submit = True
+game.lose_gen_taps = {6}        # 第一批連點（第 3 下起）的中間掉一下
+log = run(game, "--auto-merge")
+check("有一下遊戲沒收到：記下來並放慢連點", bool(re.search(r"1 下遊戲沒收到，間隔 0\.70 → 0\.85", log)), True)
+check("掉了一下也照樣交單", [e for e in game.events if "deliver" in e][:1], ["auto-deliver+30"])
 
 print()
 if fails:

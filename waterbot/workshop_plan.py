@@ -650,6 +650,15 @@ def auto_missing(order, items):
     return miss
 
 
+def _gen_levels(gk, chain, items=None):
+    """棋盤上這條鏈的東西各級幾個：一般物品（玻璃、海水提取器）加上算生產器的那幾級。"""
+    out = dict(_chain_on_board(items or {}, chain)[1])
+    for k in gk.values():
+        if k.chain == chain:
+            out[k.level] = out.get(k.level, 0) + 1
+    return out
+
+
 def _auto_source(chain, gk, items=None):
     """點哪一台生產器做這條鏈：(格子, 每點一下平均幾個單位, 要先多點幾下)。做不出來回傳 None。
 
@@ -670,13 +679,45 @@ def _auto_source(chain, gk, items=None):
     r = wd.rate(g.chain, g.level, made[0])
     if r <= 0:
         return None
-    have = _chain_on_board(items or {}, made[0])[0]
-    build = max(wd.units(made[1]) - have, 1) / r
+    have = _gen_levels(gk, made[0], items)
+    build = (_units_needed(have, [made[1]], wd.kind_of(*made).max_level) or 1) / r
     return src[0], wd.rate(made[0], made[1], chain), build
 
 
-def auto_cost(order, items, gens):
-    """這張單還要點幾下生產器（同一台生產器順便掉的算一起）。做不到回傳 None。"""
+def _rebuild_taps(chain, taps, gk, items, left, building):
+    """靠會用完的生產器做的鏈（水）：除了點過濾器本身，中途用完還要再合幾台，那些下數。
+
+    她 12/20：一台海水過濾器點 12 下就沒了，再合一台要點打撈網 15–16 下；
+    64 個水要 5 台，以前只算第一台，整張單估 81 體力、實際 158。
+    taps：總共要點過濾器幾下。building：棋盤上現在沒有過濾器（第一台的下數另外算過了）。
+    做不完（沒有原料生產器可以再合）回傳 None。
+    """
+    made = wd.consumable_for(chain)
+    if not made:
+        return 0.0
+    per = wd.uses(made[0])
+    if building:
+        have = per
+    else:
+        have = sum((left or {}).get(rc, per) for rc, k in gk.items()
+                   if k.chain == made[0] and k.level >= made[1])
+    more = max(0, math.ceil((taps - have) / per - 1e-9))
+    if not more:
+        return 0.0
+    src = best_generator(made[0], gk)
+    if src is None:
+        return None
+    g = gk[src[0]]
+    r = wd.rate(g.chain, g.level, made[0])
+    if r <= 0:
+        return None
+    return more * wd.units(made[1]) / r
+
+
+def auto_cost(order, items, gens, left=None):
+    """這張單還要點幾下生產器（同一台生產器順便掉的算一起）。做不到回傳 None。
+
+    left：會用完的生產器還能點幾下 {格子: 次數}（沒給就當成全新的）。"""
     miss = auto_missing(order, items)
     if miss is None:
         return None
@@ -687,11 +728,14 @@ def auto_cost(order, items, gens):
         if src is None or src[1] <= 0:
             return None
         rc, rate, build = src
-        taps[rc] = max(taps.get(rc, 0.0), n / rate + build)
+        more = _rebuild_taps(chain, n / rate, gk, items, left, build > 0)
+        if more is None:
+            return None
+        taps[rc] = max(taps.get(rc, 0.0), n / rate + build + more)
     return sum(taps.values())
 
 
-def rank_auto(orders, items, gens, keep=None, skip=()):
+def rank_auto(orders, items, gens, keep=None, skip=(), left=None):
     """訂單的先後順序：[(cp, 還要點幾下或 None, 訂單)]。
 
     已經湊齊的排最前面（等交單）；正在做的那張（keep）做得出來就繼續做，不換來換去
@@ -700,7 +744,7 @@ def rank_auto(orders, items, gens, keep=None, skip=()):
     """
     out = []
     for o in orders:
-        c = None if order_sig(o) in skip else auto_cost(o, items, gens)
+        c = None if order_sig(o) in skip else auto_cost(o, items, gens, left)
         cp = 0.0 if c is None else o.reward / max(c, 0.5)
         out.append((cp, c, o))
     out.sort(key=lambda t: (t[1] is None, t[1] != 0,
@@ -710,8 +754,11 @@ def rank_auto(orders, items, gens, keep=None, skip=()):
 
 def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_waiting=False,
               can_generate=True, selected=None, nouse=(), keep=None, skip=(),
-              batch_max=BATCH_MAX):
-    """官方自動合成模式的下一個動作。不拖曳棋子（放倉庫除外）。keep：正在做的那張單（order_sig）。"""
+              batch_max=BATCH_MAX, left=None, spent=0):
+    """官方自動合成模式的下一個動作。不拖曳棋子（放倉庫除外）。keep：正在做的那張單（order_sig）。
+
+    left：會用完的生產器還能點幾下 {格子: 次數}；spent：正在做的那張已經花了幾點體力（只拿來顯示）。
+    """
     free = len(empties)
     items = items_of(pieces)
     gens = [p for p in pieces.values() if p.gen and p.kind is not None]
@@ -721,7 +768,7 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
         if o.done_at:
             return Act("tap", f"訂單 +{o.reward} 可以交了，按完成", at=o.done_at, order=o)
 
-    ranked = rank_auto(orders, items, gens, keep, skip)
+    ranked = rank_auto(orders, items, gens, keep, skip, left)
     target = ranked[0] if ranked and ranked[0][1] is not None else None
     # 這張單用到的棋子：不准用掉、不准放倉庫
     reserved = set()
@@ -777,14 +824,29 @@ def plan_auto(pieces, empties, orders, energy, *, warehouse_full=False, reward_w
         want = "、".join(f"{n.name}（{n.level}級）" for n in o.needs
                         if n.kind.chain in miss)
         g = gk[src]
-        # 要先合出會用完的生產器（玻璃→海水過濾器），或點的就是會用完的：一下一下來
-        batch = 1 if build or g.chain in wd.USES else \
-            auto_batch(o, items, g, chain, miss, free, energy, batch_max)
+        if build:
+            # 棋盤上沒有過濾器：點原料生產器（打撈網出玻璃），連點到剛好合出一台
+            made = wd.consumable_for(chain)
+            k = wd.kind_of(*made)
+            n = _units_needed(_gen_levels(gk, made[0], items), [made[1]], k.max_level) or 1
+            batch = max(1, min(n, batch_max, free - MIN_FREE + 1,
+                               energy if energy is not None else 1))
+            doing = f"先合一台{k.name}"
+        else:
+            batch = auto_batch(o, items, g, chain, miss, free, energy, batch_max)
+            if g.chain in wd.USES:          # 會用完的：不點超過它還能點的次數
+                batch = max(1, min(batch, (left or {}).get(src, wd.uses(g.chain))))
+            doing = f"還差 {want}"
+        spent = spent if keep == order_sig(o) else 0
+        total = spent + cost
         return Act("tap", f"點 {pieces[src].name} 生產{f' ×{batch}' if batch > 1 else ''}"
-                          f"（訂單 +{o.reward}，CP {cp:.2f}，還差 {want}，整張大約還要點 {cost:.0f} 下）",
+                          f"（訂單 +{o.reward}，{doing}；這張預估總共約 {total:.0f} 體力"
+                          f"{f'（已花 {spent}）' if spent else ''}，還要約 {cost:.0f}，"
+                          f"CP {o.reward / max(total, 0.5):.2f}）",
                    at=src, order=o, detail={"generate": True, "double": selected != src,
-                                            "cost": cost, "batch": batch,
-                                            "finish": len(miss) == 1 and batch >= miss[chain]})
+                                            "cost": cost, "batch": batch, "total": total,
+                                            "finish": not build and len(miss) == 1
+                                            and batch >= miss[chain]})
 
     if not orders:
         return Act("wait", "看不到訂單")
