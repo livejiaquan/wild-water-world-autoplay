@@ -268,7 +268,7 @@ def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
         return Step("tap", v.close, "關掉「恭喜獲得」", label="點擊空白區域關閉")
     if v.kind == "forging":
         # 滿級約 2 秒就好：常常看，做好馬上關掉。等級低、倒數很長時才睡久一點
-        wait = .25 if v.timer is None or v.timer < 5 else min(v.timer - 2, 60)
+        wait = .1 if v.timer is None or v.timer < 5 else min(v.timer - 2, 60)
         return Step("wait", why="鍛造中（不按加速）", seconds=wait)
     if v.kind != "idle":
         return Step("wait", why="看不懂畫面", seconds=.3)     # 多半是換畫面的動畫，很快就好

@@ -37,10 +37,10 @@ OUT = os.path.join(HERE, "out")
 STOP_FILE = os.path.join(HERE, "STOP")
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
 
-# 點之前隨機等幾秒。第一版跟刷關一樣 0.5–1.2，她覺得太慢（一件要點兩次）；
-# 改成 0.15–0.4，還是每次不一樣、位置也會偏一點，只是不像人那麼慢
-CLICK_DELAY = "0.15-0.4"
-JITTER = 6                 # 點的位置隨機偏幾個截圖像素
+# 點之前等幾秒。第一版跟刷關一樣隨機 0.5–1.2，第二版 0.15–0.4，都還嫌慢，
+# 12/20 改成不要隨機、越快越好：預設不等，位置也不偏（只有設成隨機範圍時才偏）
+CLICK_DELAY = "0"
+JITTER = 6                 # --click-delay 設成隨機範圍時，點的位置隨機偏幾個截圖像素
 START_WAIT = 6.0           # 按了開始鍛造，幾秒內要看到鍛造中或恭喜獲得
 START_TRIES = 3            # 連幾次按了都沒開工就收工
 DONE_CONFIRM = 2           # 連幾張都說這個分頁沒有夠的卡，才算做完（OCR 偶爾漏讀一張卡）
@@ -144,7 +144,7 @@ def main():
     ap.add_argument("--keep-gold", type=int, default=0,
                     help="金幣至少留多少（預設 0）")
     ap.add_argument("--click-delay", default=CLICK_DELAY, type=parse_click_delay,
-                    help=f"點之前等幾秒：隨機寫 0.15-0.4（預設 {CLICK_DELAY}），固定寫 0.3，不等寫 0")
+                    help="點之前等幾秒：預設 0（不等）；固定寫 0.3，隨機寫 0.15-0.4（位置也會偏一點）")
     ap.add_argument("--app", default=",".join(APP_HINTS))
     ap.add_argument("--dry-run", action="store_true", help="只說它想做什麼，不點")
     ap.add_argument("--look", action="store_true", help="讀一次畫面就結束")
