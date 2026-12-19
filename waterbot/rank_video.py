@@ -127,45 +127,36 @@ def clean(text):
 
 
 def recognize(groups, *, names=True):
+    """Merit of each member. A saved row counts only when the glyph reader and OCR give
+    the same value; a member needs at least one such row and no row that agrees on a
+    different value. OCR alone misread 3 as 8 in a valid format, the glyph reader alone
+    has no second opinion, together they let no wrong value through in the recordings."""
+    from rank_digits import read, text_height
     primary = read_names(groups) if names else [''] * len(groups)
-    votes = [Counter() for _ in groups]
-    reads = [[] for _ in groups]
-
-    def vote(i, image, text):
-        if is_zero(image):
-            text = '0'
-        text = clean(text)
-        reads[i].append(text)
-        try:
-            merit(text)
-        except ValueError:
-            return
-        votes[i][text] += 1
-
-    for index, scale in enumerate((2, 3, 2)):
-        images = [g['rows'][index % len(g['rows'])][75:125, 322:452] for g in groups]
-        for i, (image, text) in enumerate(zip(images, read_column(images, ('en-US',), scale))):
-            vote(i, image, text)
-    # Batched reading can fail on one row; read the doubtful ones alone, every saved row.
-    for i, g in enumerate(groups):
-        if not decided(votes[i]):
-            for row in g['rows']:
-                image = row[75:125, 322:452]
-                for scale in (3, 4):
-                    vote(i, image, next(read_column([image], ('en-US',), scale)))
-    for group, name, counter, seen in zip(groups, primary, votes, reads):
+    flat = [(i, row[75:125, 322:452]) for i, g in enumerate(groups) for row in g['rows']]
+    crops = [crop for _, crop in flat]
+    height = text_height(crops)
+    seen = [[] for _ in flat]
+    for scale in (2, 3):         # each distinct image once per scale: no repeated votes
+        for k, text in enumerate(read_column(crops, ('en-US',), scale)):
+            seen[k].append(clean(text))
+    agreed = [Counter() for _ in groups]
+    notes = [[] for _ in groups]
+    for k, (i, crop) in enumerate(flat):
+        glyphs, cost = read(crop, height)
+        if glyphs == '0':
+            # Vision often drops a lone 0, so an empty read or the zero shape also confirms it.
+            ok = is_zero(crop) or all(t in ('', '0') for t in seen[k])
+        else:
+            ok = glyphs is not None and glyphs in seen[k]
+        if ok:
+            agreed[i][glyphs] += 1
+        notes[i].append(f"字形 {glyphs or '?'}（{cost:.3f}）OCR {seen[k]}{'' if ok else ' 不一致'}")
+    for group, name, counter, note in zip(groups, primary, agreed, notes):
         group['name'] = name
         group['rank'] = group['ranks'].most_common(1)[0][0]
-        group['score'] = decided(counter) or '?'
-        group['reads'] = seen
-
-
-def decided(counter):
-    """A value read at least twice and more often than any other reading."""
-    top = counter.most_common(2)
-    if top and top[0][1] >= 2 and (len(top) == 1 or top[0][1] > top[1][1]):
-        return top[0][0]
-    return None
+        group['score'] = next(iter(counter)) if len(counter) == 1 else '?'
+        group['reads'] = note
 
 
 def report(groups, path, expected):

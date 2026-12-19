@@ -165,8 +165,18 @@ def stable_header(a):
 def page(game):
     a = game.frame('list')
     require(list(sections(a)) and '成員列表' in text(a[:105, 310:700]), '請停在成員列表並展開 R3、R2')
-    require(stable_header(a), '職位標題重疊，請等畫面停穩')
-    return a
+    # The list can come to rest while the R2 header is pushing the R3 header away
+    # (about one crossing in eight). Wait, then scroll a little and look again.
+    for attempt in range(4):
+        if stable_header(a):
+            return a
+        if attempt == 0:
+            time.sleep(.6)
+        else:
+            print('職位標題重疊，稍微捲動後再看')
+            game.send((595, 900), (595, 840))
+        a = game.frame('list')
+    raise RuntimeError('職位標題一直重疊，請把名單捲到別的位置再試')
 
 
 def pages(game):
@@ -257,8 +267,10 @@ def change(game, member, target):
             continue
         require(len(found) == 1 and found[0][0] == original, '目標職位有變動')
         _, y, current = found[0]
-        require(similarity(current[72:125, 310:460], row[82:115, 322:452]) > .88
-                and '管理' in text(a[y+55:y+115, 705:843]), '功勳或管理按鈕有變動')
+        # Merit may tick while the bot works; identity is name and avatar, so only note it.
+        if similarity(current[72:125, 310:460], row[82:115, 322:452]) <= .88:
+            print(f"  {member['name']} 的功勳畫面和上次掃描不同（可能剛好增加）")
+        require('管理' in text(a[y+55:y+115, 705:843]), '找不到管理按鈕')
         print(f"準備將 {member['name']} 從 R{original} 改至 R{target}")
         game.send((775, y+85))
         break
@@ -296,7 +308,10 @@ def verified_change(game, roster, member, target):
         new = locate(after, old)
         matched.add(id(new))
         new['name'] = old['name']  # carry the original label across reordered scans
-        require(old['score'] == new['score'], '功勳改變，請重新執行')
+        if old['score'] != new['score']:
+            # Members keep earning while a rescan takes tens of seconds. Check only
+            # identity and rank here; run() re-plans with these fresh values.
+            print(f"  {old['name']} 功勳 {old['score']} → {new['score']}")
         if old is not member:
             require(old['rank'] == new['rank'], '其他玩家的職位有變動')
     require(len(matched) == len(roster), '名單有重複')
@@ -306,28 +321,43 @@ def verified_change(game, roster, member, target):
     return after, moved
 
 
-def run(game, apply):
-    roster = read_roster(game)
+def show(roster):
     for g in roster:
         print(f"  R{g['rank']}　{g['score']:>8}　{g['name']}")
     down, up = plan(roster, len(roster))
     for target, members in [(2, down), (3, up)]:
         for member in members:
             print(f"R{member['rank']} → R{target}　{member['name']}　{member['score']}")
+    return down, up
+
+
+def run(game, apply):
+    roster = read_roster(game)
+    down, up = show(roster)
     if not up:
         print('目前不需要調職')
         return
     if not apply:
         print('只掃描，沒有變更職位')
         return
-    for candidate in up:
-        promote = locate(roster, candidate)
+    # One promotion per round, planned again from the latest scan each time, so merit
+    # that changed meanwhile is honoured instead of stopping the run.
+    for _ in range(len(up) + 5):
+        down, up = plan(roster, len(roster))
+        if not up:
+            break
+        candidate = up[0]
         demote = None
         if sum(m['rank'] == 3 for m in roster) == 20:
-            demote = plan(roster, len(roster))[0][0]
-            roster, moved = verified_change(game, roster, demote, 2)
+            demote = down[0]
+            try:
+                roster, moved = verified_change(game, roster, demote, 2)
+            except (ValueError, RuntimeError):
+                print(f"降職途中停止。若 R3 只剩 19 人，請把 {candidate['name']}（{candidate['score']}）"
+                      f"升到 R3，或把 {demote['name']} 升回 R3")
+                raise
             require(moved, '降職未生效，停止')
-            promote = locate(roster, candidate)
+        promote = locate(roster, candidate)
         try:
             roster, moved = verified_change(game, roster, promote, 3)
         except (ValueError, RuntimeError):
@@ -341,6 +371,8 @@ def run(game, apply):
                 roster, restored = verified_change(game, roster, locate(roster, demote), 3)
                 require(restored, '未能恢復，請手動核對')
             raise RuntimeError('升職未生效，停止')
+        print('最新名單：')
+        show(roster)
     require(plan(roster, len(roster)) == ([], []), '仍有未完成的調整')
     print('已重新核對全員職位，調整完成')
 

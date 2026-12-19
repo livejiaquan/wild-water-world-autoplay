@@ -4,6 +4,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'waterbot'))
@@ -26,8 +27,9 @@ class RankFlow(unittest.TestCase):
                 return
             self.roster = [m for m in self.roster if m['name'] != member['name']]
             self.roster.insert(0, dict(member, rank=target))
-            if drift:
-                self.roster[-1] = dict(self.roster[-1], score='1.99M')
+            if drift:      # member '1' (lowest R3 but one) earns a lot meanwhile
+                self.roster = [dict(m, score='1.99M') if m['name'] == '1' else m
+                               for m in self.roster]
 
         with patch.object(bot, 'read_roster', side_effect=lambda game: self.roster), \
                 patch.object(bot, 'change', side_effect=change):
@@ -43,9 +45,9 @@ class RankFlow(unittest.TestCase):
         self.assertEqual(self.calls, [('0', 2), ('21', 3), ('0', 3)])
 
     def test_changed_score(self):
-        with self.assertRaisesRegex(RuntimeError, '功勳改變'):
-            self.execute(drift=True)
-        self.assertEqual(len(self.calls), 1)
+        # Merit that changes mid-run is re-planned, not a stop: '1' is now safe, '2' goes.
+        self.execute(drift=True)
+        self.assertEqual(self.calls, [('0', 2), ('21', 3), ('2', 2), ('20', 3)])
 
     def test_preview(self):
         self.execute(preview=True)
@@ -74,6 +76,23 @@ class RankFlow(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '任命選項'):
                 game.send((502, 926))
 
+    def test_overlapping_header_is_retried(self):
+        from unittest.mock import MagicMock
+        game = MagicMock()
+        game.frame.return_value = np.zeros((1440, 1004, 3), np.uint8)
+        with patch.object(bot, 'text', return_value='成員列表'), \
+                patch.object(bot, 'sections', return_value=[(548, 3)]), \
+                patch.object(bot.time, 'sleep'), \
+                patch.object(bot, 'stable_header', side_effect=[False, False, True]):
+            bot.page(game)
+        self.assertEqual(game.send.call_count, 1)        # waited once, then nudged once
+        with patch.object(bot, 'text', return_value='成員列表'), \
+                patch.object(bot, 'sections', return_value=[(548, 3)]), \
+                patch.object(bot.time, 'sleep'), \
+                patch.object(bot, 'stable_header', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, '一直重疊'):
+                bot.page(game)
+
     def test_header_transition(self):
         a = np.zeros((1440, 1004, 3), np.uint8)
         self.assertTrue(bot.stable_header(a))
@@ -97,7 +116,8 @@ class RankFlow(unittest.TestCase):
                 patch.object(bot, 'located_rows', return_value=rows), \
                 patch('ocr.ocr', return_value=[('0/1', 0, 0, 1)]), \
                 patch('rank_video.read_names', side_effect=AssertionError), \
-                patch('rank_video.read_column', return_value=['1.41M', '1.42M']):
+                patch('rank_video.read_column', return_value=['1.41M', '1.42M']), \
+                patch('rank_digits.read', side_effect=[('1.41M', .01), ('1.42M', .01)]):
             result = bot.read_roster(None)
         self.assertEqual([r['name'] for r in result], ['成員 01', '成員 02'])
         self.assertEqual([r['score'] for r in result], ['1.41M', '1.42M'])
@@ -110,14 +130,40 @@ class RankFlow(unittest.TestCase):
 
     def test_merit_reading(self):
         from rank_plan import merit
-        from rank_video import clean, decided
-        from collections import Counter
+        from rank_video import clean
         self.assertEqual(merit('812'), 812)           # under 1K is a plain number
         self.assertEqual(merit(clean('1,35M')), merit('1.35M'))
         self.assertEqual(clean('1O.0OK'), '10.00K')
-        self.assertEqual(decided(Counter({'1.35M': 2, '1.36M': 1})), '1.35M')
-        self.assertIsNone(decided(Counter({'1.35M': 2, '1.36M': 2})))
-        self.assertIsNone(decided(Counter({'1.35M': 1})))
+
+    def test_glyph_reader(self):
+        import rank_digits
+        for value in ('4.30M', '568.38K', '0', '35'):
+            ink = np.hstack([np.pad(rank_digits.TEMPLATES[c], ((0, 0), (1, 1))) for c in value])
+            gray = (232 - 200 * ink).clip(0, 255).astype(np.uint8)
+            crop = np.full((50, 130), 232, np.uint8)
+            crop[12:12 + gray.shape[0], 10:10 + gray.shape[1]] = gray
+            crop = cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR)
+            h = rank_digits.text_height([crop])
+            self.assertEqual(rank_digits.read(crop, h)[0], value)
+        self.assertIsNone(rank_digits.read(np.full((50, 130, 3), 232, np.uint8), 22)[0])
+
+    def test_value_needs_glyph_and_ocr_agreement(self):
+        import rank_video
+        from collections import Counter
+        crop_rows = [np.zeros((126, 554, 3), np.uint8)]
+        cases = [('332.85K', ['832.85K', '832.85K'], '?'),       # OCR's 3->8 slip is refused
+                 ('332.85K', ['832.85K', '332.85K'], '332.85K'),
+                 (None, ['1.42M', '1.42M'], '?'),                # no glyph read, no value
+                 ('0', ['', ''], '0')]                           # Vision drops a lone 0
+        for glyphs, ocr, expected in cases:
+            groups = [dict(rows=crop_rows, ranks=Counter({3: 1}))]
+            reads = iter(ocr)
+            with patch.object(rank_video, 'read_column', side_effect=lambda imgs, langs, scale: [next(reads)]), \
+                    patch('rank_digits.read', return_value=(glyphs, .01)), \
+                    patch('rank_digits.text_height', return_value=22.0), \
+                    patch.object(rank_video, 'is_zero', return_value=False):
+                rank_video.recognize(groups, names=False)
+            self.assertEqual(groups[0]['score'], expected, (glyphs, ocr))
 
     def test_reject_wrong_name(self):
         a, b = [m['rows'][0] for m in self.roster[:2]]

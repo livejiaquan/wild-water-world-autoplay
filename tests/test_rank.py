@@ -54,7 +54,8 @@ class RankTests(unittest.TestCase):
         row = np.full((126, 554, 3), 220, np.uint8)
         group = dict(rows=[row], ranks=Counter({2: 1}))
         with patch('rank_video.read_names', side_effect=AssertionError), \
-                patch('rank_video.read_column', return_value=['1.42M']):
+                patch('rank_video.read_column', return_value=['1.42M']), \
+                patch('rank_digits.read', return_value=('1.42M', .01)):
             recognize([group], names=False)
         self.assertEqual((group['name'], group['score']), ('', '1.42M'))
 
