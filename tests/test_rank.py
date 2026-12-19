@@ -21,7 +21,10 @@ class RankTests(unittest.TestCase):
         self.assertEqual(merit('0'), 0)
         self.assertEqual(merit('1.42M'), 1420000)
         self.assertEqual(merit('942.12K'), 942120)
-        for bad in ['146M', '0.1K', '?', '', '1.41']:
+        self.assertEqual(merit('1M'), 1000000)     # the game drops a .00 fraction
+        # '146M' (1.46M with the dot lost) is now a valid shape; recognize() needs the
+        # glyph reader to agree, which reads the dot.
+        for bad in ['1.4M', '0.1K', '?', '', '1.41', '1.42MM']:
             with self.assertRaises(ValueError):
                 merit(bad)
 

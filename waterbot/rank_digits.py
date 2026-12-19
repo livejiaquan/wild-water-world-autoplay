@@ -1,7 +1,7 @@
 """Read the merit number (4.30M, 568.38K, 0) by matching the game's own digit glyphs.
 
 The game draws these numbers in one fixed font: 0-9 . K M, light fill with a dark
-outline. rank_digits.npz holds one mean template per glyph, learned from the iPad
+outline. rank_digits_data.py holds one mean template per glyph, learned from the iPad
 recordings by forced alignment against hand-checked values. Measured there:
 1528/1528 test crops right, also after resizing the crop 0.6x-1.5x; general OCR
 misread 3 as 8 (332.85K -> 832.85K), which no format check catches. So callers
@@ -9,9 +9,10 @@ accept a value only when this reader and OCR agree.
 
 Glyph outlines touch, so the text is not cut into characters: a dynamic program
 places templates along the columns, constrained to the merit grammar
-digits{1,3} or digits{1,3}.dd[KM].
+digits{1,3}, digits{1,3}[KM] or digits{1,3}.dd[KM].
 """
-from pathlib import Path
+import base64
+import io
 
 import cv2
 import numpy as np
@@ -22,8 +23,8 @@ MAX_COST = 0.07     # right reads cost <= .048 even blurred; non-numbers >= .127
 SKIP = 0.6          # cost of leaving a column unexplained (plus its ink)
 JITTER = (-2, -1, 0, 1, 2)
 
-_raw = np.load(Path(__file__).with_name('rank_digits.npz'))
-TEMPLATES = {('.' if k == 'dot' else k): _raw[k] for k in _raw.files}
+from rank_digits_data import GLYPHS
+TEMPLATES = {c: np.load(io.BytesIO(base64.b64decode(b))).astype(np.float32) for c, b in GLYPHS.items()}
 
 
 def _grammar():
@@ -33,6 +34,7 @@ def _grammar():
         step.update({(a, d): b for d in digits})
     for a in ('A1', 'A2', 'A3'):
         step[(a, '.')] = 'P'
+        step[(a, 'K')] = step[(a, 'M')] = 'E'      # "1M": the game drops a .00 fraction
     step.update({('P', d): 'F1' for d in digits})
     step.update({('F1', d): 'F2' for d in digits})
     step[('F2', 'K')] = step[('F2', 'M')] = 'E'

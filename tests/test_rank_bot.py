@@ -132,12 +132,13 @@ class RankFlow(unittest.TestCase):
         from rank_plan import merit
         from rank_video import clean
         self.assertEqual(merit('812'), 812)           # under 1K is a plain number
+        self.assertEqual(merit('1M'), merit('1.00M'))  # the game drops a .00 fraction
         self.assertEqual(merit(clean('1,35M')), merit('1.35M'))
         self.assertEqual(clean('1O.0OK'), '10.00K')
 
     def test_glyph_reader(self):
         import rank_digits
-        for value in ('4.30M', '568.38K', '0', '35'):
+        for value in ('4.30M', '568.38K', '0', '35', '1M'):
             ink = np.hstack([np.pad(rank_digits.TEMPLATES[c], ((0, 0), (1, 1))) for c in value])
             gray = (232 - 200 * ink).clip(0, 255).astype(np.uint8)
             crop = np.full((50, 130), 232, np.uint8)
