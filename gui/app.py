@@ -247,6 +247,20 @@ class App:
         entry(warn, self.stage_warn, 4).pack(side="left", padx=6)
         tk.Label(warn, text="次，通知我調整位置（0 = 不通知）", bg=CARD, fg=MUTED,
                  font=font(12)).pack(side="left")
+        # 點之前等一下：隨機（像人在點）或固定秒數。記住上次的選擇
+        self.stage_random = tk.BooleanVar(value=load_settings().get("stage_random_delay", True))
+        self.stage_random.trace_add("write", lambda *_: save_settings(
+            dict(load_settings(), stage_random_delay=bool(self.stage_random.get()))))
+        Toggle(f, "點之前隨機等 0.6–1.4 秒，位置也偏一點（像人在點）",
+               self.stage_random).pack(anchor="w", pady=(14, 0))
+        fixed = tk.Frame(f, bg=CARD)
+        fixed.pack(anchor="w", pady=(6, 0))
+        tk.Label(fixed, text="沒勾隨機時，每次點之前固定等", bg=CARD, fg=MUTED,
+                 font=font(12)).pack(side="left")
+        self.stage_fixed = tk.StringVar(value=str(load_settings().get("stage_fixed_delay", 0)))
+        entry(fixed, self.stage_fixed, 4).pack(side="left", padx=6)
+        tk.Label(fixed, text="秒（0 = 看到就點）", bg=CARD, fg=MUTED,
+                 font=font(12)).pack(side="left")
 
         # 城戰 ---------------------------------------------------------
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -682,9 +696,22 @@ class App:
                     messagebox.showwarning("看不懂", "「同一關失敗超過幾次」請填數字，例如 100；不想收通知填 0。")
                     return
                 save_settings(dict(load_settings(), stage_warn_tries_v2=int(tries)))
+                if self.stage_random.get():
+                    delay = "0.6-1.4"
+                else:
+                    try:
+                        secs = float(self.stage_fixed.get().strip())
+                        if not 0 <= secs <= 10:
+                            raise ValueError
+                    except ValueError:
+                        messagebox.showwarning("看不懂", "「固定等幾秒」請填 0 到 10 的數字，例如 0.5；看到就點填 0。")
+                        return
+                    save_settings(dict(load_settings(), stage_fixed_delay=secs))
+                    delay = f"{secs:g}"
                 self.run.start_stage(dry_run=self.stage_dry.get(),
                                      auto=self.stage_auto.get(),
-                                     warn_tries=int(tries))
+                                     warn_tries=int(tries),
+                                     click_delay=delay)
             else:
                 until = self.until.get().strip()
                 if not TIME_RE.match(until):

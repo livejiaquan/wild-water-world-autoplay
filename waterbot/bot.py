@@ -17,6 +17,7 @@
 import argparse
 import json
 import os
+import random
 import subprocess
 
 import cv2
@@ -128,6 +129,43 @@ BAND_TOP = 0.68
 # 正確值一定佔多數。用已經在做的那些幀投票，不需要額外 OCR，所以不會變慢。
 STAGE_VOTES = 7          # 參考最近幾次讀數
 STAGE_MIN_VOTES = 2      # 至少要有幾票才算數
+
+
+# 點之前先等一下，不要按鈕一出現就秒點。人看到按鈕再點要 0.5～1.5 秒，
+# 而且每次不一樣；程式 0.2 秒內、每次一樣地點，是最容易被看出來的地方。
+DEFAULT_CLICK_DELAY = "0.6-1.4"
+JITTER_PX = 8            # 隨機模式下，點的位置在按鈕中心上下左右各偏最多幾個截圖像素
+
+
+def parse_click_delay(text):
+    """「0.6-1.4」→ (0.6, 1.4) 隨機；「0.3」→ (0.3, 0.3) 固定；「0」→ 不等。"""
+    t = str(text).strip().replace("～", "-").replace("~", "-")
+    try:
+        if "-" in t:
+            lo, hi = (float(x) for x in t.split("-", 1))
+        else:
+            lo = hi = float(t)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"看不懂「{text}」：隨機寫成 0.6-1.4，固定寫成 0.3，不等寫 0")
+    if lo < 0 or hi < lo:
+        raise argparse.ArgumentTypeError(f"「{text}」的秒數不合理")
+    return lo, hi
+
+
+def humanize(click, delay):
+    """回傳 (點之前要等幾秒, 實際要點的位置)。
+
+    範圍的兩端不同才算隨機：等待時間在範圍內隨機取，位置也偏一點。
+    兩端相同就是固定等待，位置照按鈕中心點。
+    """
+    lo, hi = delay
+    if hi > lo:
+        x, y = click
+        return (random.uniform(lo, hi),
+                (x + random.randint(-JITTER_PX, JITTER_PX),
+                 y + random.randint(-JITTER_PX, JITTER_PX)))
+    return lo, click
 
 
 def next_wait(screen, idle_interval):
@@ -289,6 +327,11 @@ def build_parser():
     ap.add_argument("--max-clicks-per-min", type=int, default=20,
                     help="一分鐘內「點了畫面卻沒變」超過幾下就先冷卻（預設 20）。"
                          "有讓畫面前進的點擊不算")
+    ap.add_argument("--click-delay", type=parse_click_delay,
+                    default=parse_click_delay(DEFAULT_CLICK_DELAY),
+                    help="看到按鈕後等幾秒再點。寫範圍（例如 0.6-1.4）就每次隨機取，"
+                         "點的位置也會偏一點；寫單一數字（例如 0.3）就固定等那麼久；"
+                         f"0 = 看到就點。預設 {DEFAULT_CLICK_DELAY}")
     ap.add_argument("--stop-after-stage", type=int, default=None,
                     help="打到第幾關就收工")
     ap.add_argument("--warn-after-tries", type=int, default=0,
@@ -341,6 +384,13 @@ def main():
     log.say(f"盯著：[{win['owner']}] {win['title']} "
             f"{win['w']}x{win['h']} @({win['x']},{win['y']})")
     log.say(f"每 {args.interval}s 看一次。")
+    lo, hi = args.click_delay
+    if hi > lo:
+        log.say(f"點之前隨機等 {lo:g}～{hi:g} 秒，位置也會偏一點。")
+    elif lo > 0:
+        log.say(f"點之前固定等 {lo:g} 秒。")
+    else:
+        log.say("看到按鈕就點，不等。")
     if kb.ok:
         log.say("按 空白鍵 暫停／繼續，按 q 結束。")
     else:
@@ -417,13 +467,18 @@ def main():
             time.sleep(0.08)
         return True
 
+    quit_key = [False]
+
     def nap(seconds):
         """睡一段時間，但切成小段，讓 Ctrl-C 和 STOP 檔能即時生效。"""
         end = time.time() + seconds
         while running and time.time() < end:
             if os.path.exists(STOP_FILE):
                 return
-            if not handle_keys() or ctl.paused or ctl.stop_requested:
+            if not handle_keys():
+                quit_key[0] = True   # 睡的時候按了 q：記下來，不然這個按鍵就丟了
+                return
+            if ctl.paused or ctl.stop_requested:
                 return          # 交給主迴圈處理暫停或結束
             time.sleep(min(0.1, max(0.0, end - time.time())))
 
@@ -447,7 +502,7 @@ def main():
                 log.say("收工。")
                 break
 
-            if not handle_keys():
+            if quit_key[0] or not handle_keys():
                 reason = "使用者按鍵結束"
                 break
             if ctl.stop_requested:
@@ -642,13 +697,19 @@ def main():
                     log.say(f"{s.state:<13} 想點「{label}」@{s.click}")
                     log.action(s.state, s.stage, f"（乾跑）{label}", s.click)
                 else:
+                    pause_for, at = humanize(s.click, args.click_delay)
+                    if pause_for > 0:
+                        nap(pause_for)
+                        if (not running or quit_key[0] or ctl.paused
+                                or ctl.stop_requested or os.path.exists(STOP_FILE)):
+                            continue      # 等的時候按了暫停或結束：這一下不點
                     if force_front or ineffective >= INEFFECTIVE_BEFORE_FRONT:
-                        gx, gy = click_front(win, s.click[0], s.click[1], scale)
+                        gx, gy = click_front(win, at[0], at[1], scale)
                         if not force_front:
                             log.line(f"背景點擊連續 {ineffective} 次沒反應，"
                                      f"改用前景點擊")
                     else:
-                        gx, gy = click_bg(win, s.click[0], s.click[1], scale)
+                        gx, gy = click_bg(win, at[0], at[1], scale)
                     click_times.append(time.time())
                     if s.state == "DEFEAT":
                         attempts += 1

@@ -84,7 +84,7 @@ try:
     bot.find_windows = lambda **k: [FAKE_WIN]
     bot.STOP_FILE = os.path.join(tmp, "STOP")
 
-    sys.argv = ["bot.py", "--interval", "0.01", "--stop-after-stage", "878"]
+    sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.01", "--stop-after-stage", "878"]
     rc = bot.main()
 
     print(f"\n主迴圈結束，離開碼 {rc}，共點擊 {len(clicks)} 次\n")

@@ -77,7 +77,7 @@ def run(script, extra):
         bot.find_windows = lambda **k: [WIN]
         bot.STOP_FILE = os.path.join(tmp, "STOP")
         bot.notify = lambda title, msg, kind="stuck": kind != "done" and sent.append(msg)
-        sys.argv = ["bot.py", "--interval", "0.01", "--max-stuck", "999"] + extra
+        sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.01", "--max-stuck", "999"] + extra
         with contextlib.redirect_stdout(buf):
             bot.main()
         body = open(bot.CLEARS, encoding="utf-8").read() if os.path.exists(bot.CLEARS) else ""

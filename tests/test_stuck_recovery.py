@@ -76,7 +76,7 @@ try:
     import types
     bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None, SIGINT=2)
 
-    sys.argv = ["bot.py", "--interval", "0.02", "--max-clicks-per-min", "8",
+    sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.02", "--max-clicks-per-min", "8",
                 "--max-stuck", "600"]
 
     done = threading.Event()

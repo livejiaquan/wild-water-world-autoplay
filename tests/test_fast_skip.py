@@ -66,7 +66,7 @@ try:
     bot.find_windows = lambda **k: [WIN]
     bot.notify = lambda *a, **k: None
     bot.STOP_FILE = os.path.join(tmp, "STOP")
-    sys.argv = ["bot.py", "--interval", "0.01", "--stop-after-stage", "877",
+    sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.01", "--stop-after-stage", "877",
                 "--warn-after-tries", "0"]
     t0 = time.time()
     with contextlib.redirect_stdout(buf):

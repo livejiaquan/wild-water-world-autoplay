@@ -61,7 +61,7 @@ def run_case(tag, idle_seconds, seconds=5.0):
         bot.STOP_FILE = os.path.join(tmp, "STOP")
         bot.signal = types.SimpleNamespace(signal=lambda *a, **k: None,
                                            SIGINT=2)
-        sys.argv = ["bot.py", "--interval", "0.05",
+        sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.05",
                     "--max-clicks-per-min", "99999", "--max-stuck", "600"]
 
         done = threading.Event()

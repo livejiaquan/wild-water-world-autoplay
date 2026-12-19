@@ -47,7 +47,7 @@ bot.covered_by = lambda *a, **k: []
 bot.find_windows = lambda **k: [WIN]
 bot.STOP_FILE = os.path.join(bot.OUT, "STOP")
 bot.PAUSE_FILE = os.path.join(bot.OUT, "PAUSE")
-sys.argv = ["bot.py", "--interval", "0.05", "--max-clicks-per-min", "100000",
+sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.05", "--max-clicks-per-min", "100000",
             "--max-stuck", "600"]
 bot.main()
 print("EXITED", flush=True)

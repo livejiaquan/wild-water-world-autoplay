@@ -76,7 +76,7 @@ def run(warn):
         bot.find_windows = lambda **k: [FAKE_WIN]
         bot.STOP_FILE = os.path.join(tmp, "STOP")
         bot.notify = lambda title, msg, kind="stuck": sent.append((kind, msg))
-        sys.argv = ["bot.py", "--interval", "0.01", "--stop-after-stage", "878",
+        sys.argv = ["bot.py", "--click-delay", "0", "--interval", "0.01", "--stop-after-stage", "878",
                     "--warn-after-tries", str(warn)]
         rc = bot.main()
         body = open(bot.CLEARS, encoding="utf-8").read()
