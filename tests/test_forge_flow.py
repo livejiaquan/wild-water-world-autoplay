@@ -23,6 +23,7 @@ fails = []
 TABS = {"槍械": (100, 100), "防具": (300, 100), "兵刃": (500, 100)}
 CARD_X = {"藍": 100, "紫": 250, "橙": 400, "紅": 550}
 START, CLOSE, SPEED = (300, 900), (300, 1500), (300, 900)
+FORGE_SECONDS = 2.2     # 她的錄影：按開始到跳恭喜獲得約 2.2 秒
 
 
 def check(name, got, want):
@@ -53,6 +54,8 @@ class Game:
         self.screen = "idle"
         self.gold, self.quick, self.dead_start = gold, quick, dead_start
         self.forge_reads = 0
+        self.clock = None               # run() 放進來；有的話鍛造照真的時間算
+        self.forge_end = 0.0
         self.clicks, self.made = [], []
         self.bad = []                   # 點到不該點的地方
 
@@ -69,9 +72,14 @@ class Game:
         else:
             v.timer = 1
             self.forge_reads += 1
-            if self.forge_reads >= 2:   # 看過兩張鍛造中就好了
+            done = (self.clock.now >= self.forge_end if self.clock
+                    else self.forge_reads >= 2)     # 沒有時鐘就看過兩張鍛造中就好
+            if done:
                 self.screen = "reward"
         return v
+
+    def view_kind(self):
+        return "reward" if self.screen == "reward" else self.screen if self.screen == "forging" else "idle"
 
     def near(self, p, q):
         return abs(p[0] - q[0]) <= 10 and abs(p[1] - q[1]) <= 10
@@ -107,12 +115,16 @@ class Game:
             self.gold -= forge.COSTS[self.tier]
             self.made.append((self.tab, self.tier))
             self.screen, self.forge_reads = "forging", 0
+            if self.clock:
+                self.forge_end = self.clock.now + FORGE_SECONDS
             return
         self.bad.append(("點到空的地方", x, y))
 
 
 def run(game, argv):
     clock = Clock()
+    game.clock = clock
+    state = [None]
     out = tempfile.mkdtemp()
     patches = {
         "pick_window": lambda app: {"x": 0, "y": 0, "w": 800, "h": 1600, "wid": 1, "pid": 1},
@@ -120,6 +132,8 @@ def run(game, argv):
         "img_scale": lambda win, img: 1.0,
         "ocr": lambda img: [],
         "covered_by": lambda *a: [],
+        # 點之前重讀那一小塊：假遊戲沒有圖，改看假遊戲現在的畫面還是不是同一個
+        "still_there": lambda img, step, unit: (game.view_kind() == state[0], []),
         "click_bg": game.click,
         "click_front": game.click,
         "notify": lambda *a, **k: None,
@@ -133,7 +147,11 @@ def run(game, argv):
     saved_read = forge_bot.forge.read
     for k, val in patches.items():
         setattr(forge_bot, k, val)
-    forge_bot.forge.read = lambda img, items: game.view()
+    def read(img, items):
+        v = game.view()
+        state[0] = v.kind
+        return v
+    forge_bot.forge.read = read
     old_argv = sys.argv
     sys.argv = ["forge_bot.py", *argv]
     forge_bot.running = True
@@ -179,6 +197,13 @@ g = Game({("槍械", "紫"): 400, ("兵刃", "藍"): 80, ("兵刃", "紫"): 320}
 code, log = run(g, ["--tabs", "兵刃", "--tiers", "紫"])
 check("只做兵刃紫", g.made, [("兵刃", "紫"), ("兵刃", "紫")])
 check("只做兵刃紫：沒點錯地方", g.bad, [])
+
+# 7. 速度：鍛造照錄影算 2.2 秒，畫面切換和 OCR 不算時間，剩下的是程式自己等的。
+#    第一版（cb5295e）在同一個假遊戲裡一件 6.2 秒；這版約 3.4 秒，其中 2.2 秒是遊戲本身在做
+g = Game({("槍械", "藍"): 40 * 20})
+code, log = run(g, [])
+per = (g.clock.now - 1000) / max(1, len(g.made))
+check(f"速度：20 件，每件 {per:.2f} 秒（≤ 3.6）", (len(g.made), per <= 3.6), (20, True))
 
 # 6. 試跑：一下都不點
 g = Game({("槍械", "藍"): 100})

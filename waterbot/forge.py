@@ -252,6 +252,7 @@ class Step:
     at: tuple | None = None
     why: str = ""
     seconds: float = 0.0
+    label: str = ""           # tap：要點的那個東西上的字，點之前再確認它還在
 
 
 def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
@@ -264,12 +265,13 @@ def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
     if v.halt:
         return Step("stop", why=f"畫面上有「{v.halt}」，不敢點")
     if v.kind == "reward":
-        return Step("tap", v.close, "關掉「恭喜獲得」")
+        return Step("tap", v.close, "關掉「恭喜獲得」", label="點擊空白區域關閉")
     if v.kind == "forging":
-        wait = 1.0 if v.timer is None or v.timer < 5 else min(v.timer - 2, 60)
+        # 滿級約 2 秒就好：常常看，做好馬上關掉。等級低、倒數很長時才睡久一點
+        wait = .25 if v.timer is None or v.timer < 5 else min(v.timer - 2, 60)
         return Step("wait", why="鍛造中（不按加速）", seconds=wait)
     if v.kind != "idle":
-        return Step("wait", why="看不懂畫面", seconds=1.0)
+        return Step("wait", why="看不懂畫面", seconds=.3)     # 多半是換畫面的動畫，很快就好
     if v.quick == "on":
         return Step("stop", why="「快速兌換」是勾起來的，會用到通用材料，程式不鍛造")
     if v.quick != "off":
@@ -280,7 +282,7 @@ def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
     if v.tab is None:
         return Step("wait", why="讀不到目前分頁", seconds=1.0)
     if v.tab != want:
-        return Step("tap", v.tabs[want], f"切到{want}材料")
+        return Step("tap", v.tabs[want], f"切到{want}材料", label=f"{want}材料")
     sel = v.selected
     if sel is None:
         return Step("wait", why="讀不到選中的是哪種材料", seconds=1.0)
@@ -289,7 +291,8 @@ def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
         if not ok:
             return Step("done", why=want)
         c = ok[0]
-        return Step("tap", c.at, f"選{c.tier}色{want}材料（{c.have}/{c.need}）")
+        return Step("tap", c.at, f"選{c.tier}色{want}材料（{c.have}/{c.need}）",
+                    label=f"{c.have}/{c.need}")
     gold = v.gold if v.gold is not None else gold
     if gold is None:
         return Step("wait", why="讀不到目前金幣", seconds=1.0)
@@ -297,4 +300,5 @@ def plan(v, todo, tiers=TIERS, keep_gold=0, gold=None):
     # 上方金幣只顯示到小數兩位（1.66M 可能是 1,655,000），保守一點多算一格
     if gold - cost - gold // 200 < keep_gold:
         return Step("stop", why=f"金幣約 {gold:,}，再做一次（{cost:,}）會低於保留的 {keep_gold:,}")
-    return Step("tap", v.start, f"開始鍛造 {sel.tier}色{want}（{sel.have}/{sel.need}，{cost:,} 金幣）")
+    return Step("tap", v.start, f"開始鍛造 {sel.tier}色{want}（{sel.have}/{sel.need}，{cost:,} 金幣）",
+                label="開始鍛造")

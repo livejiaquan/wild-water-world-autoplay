@@ -84,6 +84,21 @@ step = forge.plan(v, ALL)
 check("選中的紫卡被選取框蓋住讀不到：照樣做紫色，不會跳去點藍卡",
       step.why.startswith("開始鍛造 紫色"), True)
 
+# ---- 點之前重讀那一小塊 -------------------------------------------------
+from forge_bot import still_there   # noqa: E402
+img, items, v = load("idle_blue")
+start = forge.plan(v, ALL)
+fimg = cv2.imread(os.path.join(FIX, "forging.jpg"))
+rimg, ritems, rv = load("reward")
+close = forge.plan(rv, ALL)
+check("點之前確認：開始鍛造還在 → 可以點", still_there(img, start, v.unit)[0], True)
+check("點之前確認：同一個位置變成加速 → 不點", still_there(fimg, start, v.unit)[0], False)
+check("點之前確認：恭喜獲得還在 → 可以點", still_there(rimg, close, rv.unit)[0], True)
+check("點之前確認：恭喜獲得已經關了（那裡是開始鍛造）→ 不點", still_there(img, close, v.unit)[0], False)
+purple = next(c for c in v.cards if c.tier == "紫")
+card = forge.Step("tap", purple.at, "選紫", label=f"{purple.have}/{purple.need}")
+check("點之前確認：紫卡的數字還在 → 可以點", still_there(img, card, v.unit)[0], True)
+
 # ---- 規則（用造出來的 View）----------------------------------------------
 def idle(tab="槍械", cards=(), tier="藍", have=1262, gold=1_660_000, quick="off"):
     return View(kind="idle", tab=tab, tabs={t: (i * 100, 0) for i, t in enumerate(ALL)},

@@ -26,7 +26,7 @@ import sys
 import time
 
 import forge
-from bot import APP_HINTS, keep_awake, notify
+from bot import APP_HINTS, keep_awake, notify, parse_click_delay
 from keys import Keys
 from ocr import ocr
 from runlog import RunLog
@@ -37,7 +37,9 @@ OUT = os.path.join(HERE, "out")
 STOP_FILE = os.path.join(HERE, "STOP")
 PAUSE_FILE = os.path.join(HERE, "PAUSE")
 
-CLICK_DELAY = (0.5, 1.2)   # 點之前隨機等幾秒（跟刷關一樣，不要秒點）
+# 點之前隨機等幾秒。第一版跟刷關一樣 0.5–1.2，她覺得太慢（一件要點兩次）；
+# 改成 0.15–0.4，還是每次不一樣、位置也會偏一點，只是不像人那麼慢
+CLICK_DELAY = "0.15-0.4"
 JITTER = 6                 # 點的位置隨機偏幾個截圖像素
 START_WAIT = 6.0           # 按了開始鍛造，幾秒內要看到鍛造中或恭喜獲得
 START_TRIES = 3            # 連幾次按了都沒開工就收工
@@ -49,6 +51,11 @@ TAB_TRIES = 3              # 點分頁幾次都沒切過去就收工
 # 這些字的附近絕對不點（點之前再檢查一次位置）
 NO_TOUCH = ("加速", "快速兌換", "快速兑换", "兌換", "兑换", "自動鍛造", "自动锻造")
 NO_TOUCH_RADIUS = 70       # 單位：遊戲畫面寬 / 1000
+# 點之前只重讀要點的那一小塊（整張要 0.15 秒，這一塊只要零點零幾秒）：
+# 要點的字還在、旁邊沒冒出「加速」才點。「開始鍛造」按下去會原地變成「加速」，
+# 「恭喜獲得」的「點擊空白區域關閉」也剛好在開始鍛造的位置上，所以這一步不能省
+CHECK_HALF_W = 220         # 單位同上
+CHECK_HALF_H = 110
 
 running = True
 
@@ -76,6 +83,22 @@ def too_close(point, items, unit):
             if abs(tx - x) < NO_TOUCH_RADIUS * unit * 2 and abs(ty - y) < NO_TOUCH_RADIUS * unit:
                 return n
     return None
+
+
+def still_there(img, step, unit):
+    """點之前確認：要點的位置附近還看得到 step.label，而且沒有不能碰的字。
+
+    回傳 (可以點嗎, 這一塊讀到的字（換回整張圖的座標）)。
+    """
+    x, y = step.at
+    h, w = img.shape[:2]
+    x0, y0 = max(0, int(x - CHECK_HALF_W * unit)), max(0, int(y - CHECK_HALF_H * unit))
+    x1, y1 = min(w, int(x + CHECK_HALF_W * unit)), min(h, int(y + CHECK_HALF_H * unit))
+    items = [(t, cx + x0, cy + y0, c) for t, cx, cy, c in ocr(img[y0:y1, x0:x1])]
+    texts = [forge.norm(t) for t, *_ in items]
+    seen = any(step.label in t for t in texts)
+    danger = any(t.startswith("加速") and "器" not in t for t in texts)
+    return seen and not danger, items
 
 
 def parse_list(text, allowed, what):
@@ -120,6 +143,8 @@ def main():
                     help="要做哪些品質（預設 藍,紫,橙,紅）")
     ap.add_argument("--keep-gold", type=int, default=0,
                     help="金幣至少留多少（預設 0）")
+    ap.add_argument("--click-delay", default=CLICK_DELAY, type=parse_click_delay,
+                    help=f"點之前等幾秒：隨機寫 0.15-0.4（預設 {CLICK_DELAY}），固定寫 0.3，不等寫 0")
     ap.add_argument("--app", default=",".join(APP_HINTS))
     ap.add_argument("--dry-run", action="store_true", help="只說它想做什麼，不點")
     ap.add_argument("--look", action="store_true", help="讀一次畫面就結束")
@@ -166,7 +191,7 @@ def main():
         while time.time() < end and running:
             if os.path.exists(STOP_FILE):
                 return False
-            time.sleep(0.1)
+            time.sleep(min(0.05, max(0.0, end - time.time())))   # 不要多睡（以前每段 0.1 秒，常多睡半段）
         return running
 
     while running:
@@ -237,13 +262,13 @@ def main():
         if step.kind == "stop" and v.halt:
             halt_votes += 1
             if halt_votes < HALT_CONFIRM:
-                step = forge.Step("wait", why=f"看到「{v.halt}」，再確認一次", seconds=0.5)
+                step = forge.Step("wait", why=f"看到「{v.halt}」，再確認一次", seconds=0.2)
         else:
             halt_votes = 0
         if step.kind == "done":
             done_votes += 1
             if done_votes < DONE_CONFIRM:
-                step = forge.Step("wait", why="再確認一次是不是都不夠了", seconds=0.5)
+                step = forge.Step("wait", why="再確認一次是不是都不夠了", seconds=0.2)
             else:
                 done_votes = 0
                 left = " ".join(f"{c.tier}{c.have}/{c.need}" for c in v.cards)
@@ -266,7 +291,7 @@ def main():
                 break
             continue
         if pending:                     # 剛按了開始鍛造，還在等它開工：什麼都不點
-            nap(0.3)
+            nap(0.15)
             continue
         if step.why.startswith("切到"):
             n = tab_taps.get(todo[0], 0) + 1
@@ -283,20 +308,20 @@ def main():
                 break
             nap(2)
             continue
-        if not nap(random.uniform(*CLICK_DELAY)):
+        lo, hi = args.click_delay
+        if not nap(random.uniform(lo, hi)):
             break
-        # 等待期間畫面可能變了：重新看一次，同一個動作才點
+        # 等待期間畫面可能變了：重讀要點的那一塊，還是同一個東西才點
         img2 = grab(win)
-        items2 = ocr(img2)
-        v2 = forge.read(img2, items2)
-        again = forge.plan(v2, todo, args.tiers, args.keep_gold, gold)
-        if again.kind != "tap" or again.why != step.why:
-            log.line(f"點之前畫面變了（{v2.summary()}），重新看")
+        ok, items2 = still_there(img2, step, v.unit)
+        if img2.shape != img.shape or not ok:
+            log.line(f"點之前「{step.label}」不見了或旁邊有加速，重新看")
             continue
-        x, y = again.at
-        x += random.randint(-JITTER, JITTER)
-        y += random.randint(-JITTER, JITTER)
-        bad = too_close((x, y), items2, v2.unit)
+        x, y = step.at
+        if hi > lo:
+            x += random.randint(-JITTER, JITTER)
+            y += random.randint(-JITTER, JITTER)
+        bad = too_close((x, y), items2 + items, v.unit)
         if bad:
             reason = f"要點的位置太靠近「{bad}」，不敢點"
             log.snapshot(img2, "forge_too_close", items2, reason)
@@ -310,10 +335,10 @@ def main():
         else:
             click_bg(win, x, y, scale)
         log.action("forge", None, step.why, (x, y))
-        if again.why.startswith("開始鍛造"):
-            sel = v2.selected
+        if step.why.startswith("開始鍛造"):
+            sel = v.selected
             pending = (time.time(), todo[0], sel.tier, sel.have)
-        nap(0.4)
+        nap(0.15)
 
     total = sum(made.values())
     detail = "、".join(f"{tier}色{tab} {n} 件" for (tab, tier), n in made.items()) or "沒做"
