@@ -60,7 +60,7 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 | **`第一次安裝.command`** | 只有第一次要點 |
 | **`更新程式.command`** | 更新到最新版（介面下方也有同樣的按鈕） |
 | `檢查環境.command` | 哪裡怪怪的時候點，它會說哪裡不對 |
-| `終端機版-刷關.command`、`終端機版-城戰.command`、`終端機版-工坊.command` | 不開介面、直接在終端機跑。跟介面裡按開始是同一支程式 |
+| `終端機版-刷關.command`、`終端機版-城戰.command`、`終端機版-工坊.command`、`終端機版-鍛造.command` | 不開介面、直接在終端機跑。跟介面裡按開始是同一支程式 |
 | `通關紀錄.txt`、`工坊紀錄.txt` | 跑過才會出現，可以直接打開看 |
 | `README.zh-TW.md`、`docs` | 說明文件 |
 | `waterbot`、`gui`、`tests` | 程式本體，不用打開。安裝好的環境和執行紀錄（`waterbot/out`）也在裡面，所以不要搬動或改名 |
@@ -151,6 +151,15 @@ cd ~/Downloads && curl -fsSL https://github.com/livejiaquan/wild-water-world-aut
 每次點之前會檢查棋盤位置和視窗狀態，換一台 Mac 對不上就停下來，不會亂點；
 出問題時桌面會有一個分類好的回報 zip，AirDrop 傳回來就能查。
 細節、還沒實機確認的部分見 [docs/workshop.md](docs/workshop.md)。
+
+## 裝備廠自動鍛造（測試版）
+
+遊戲停在裝備廠的鍛造畫面（看得到「開始鍛造」），雙擊 **`終端機版-鍛造.command`**
+（或用圖形介面的「鍛造」分頁）。槍械、防具、兵刃依序做，每種材料做到自己的不夠一份為止；
+鍛造中只等它做完，做好就關掉「恭喜獲得」再做下一件。
+不按加速、不勾「快速兌換」、不按「兌換」、不碰「自動鍛造」，所以通用材料一個都不會用到；
+「快速兌換」被勾起來就一件都不做。畫面上出現「不足」「購買」「確認」這類字、或一直看不懂畫面，就停下來通知。
+只做某幾種：`--tabs 槍械,防具`、`--tiers 藍,紫`；金幣要留一些：`--keep-gold 500000`。
 
 ## 城戰自動派兵（19:00–20:00）
 
@@ -426,6 +435,7 @@ python3 waterbot/bot.py --max-clicks-per-min 20   # 一分鐘幾下算卡住
 | `waterbot/audit.py` | 判讀影片並產生核對拼圖，供人目視稽核 |
 | `waterbot/probe_frames.py` | 印出單張圖的 OCR 結果 |
 | `waterbot/siege.py`、`siege_bot.py` | 城戰畫面判讀、城戰主迴圈 |
+| `waterbot/forge.py`、`forge_bot.py` | 裝備廠鍛造：畫面判讀和下一步、主迴圈和點擊前檢查 |
 | `waterbot/workshop*.py` | 家園工坊：`workshop.py` 畫面判讀和位置自檢、`workshop_data.py` 合成表、`workshop_plan.py` 決定下一步、`workshop_bot.py` 主迴圈和點擊前檢查、`workshop_report.py` 出問題時截圖分類打包 |
 | `gui/` | 圖形介面（Tkinter）：`app.py` 畫面、`widgets.py` 自製按鈕與配色、`runner.py` 在背景開／停／暫停原本的程式、`records.py` 讀通關紀錄 |
 | `docs/game-knowledge.md` | **遊戲知識庫**：畫面、座標、OCR 誤認、遊戲規則、外部資料，每條標明是實測還是外部 |

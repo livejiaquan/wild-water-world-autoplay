@@ -51,6 +51,17 @@ buttons do what `更新程式.command` and `檢查環境.command` do. The interf
 runs the same `bot.py` / `siege_bot.py` / `workshop_bot.py` in the background (pause is the
 PAUSE file, stop is the STOP file), so behaviour and logs are identical.
 
+## Equipment forging (preview)
+
+With the game on the equipment factory's forging screen (the 開始鍛造 button
+visible), `終端機版-鍛造.command` or the GUI's 鍛造 tab forges until the player's
+own materials run out: gun, armour and blade tabs in turn, each tier until fewer
+than one batch is left. It waits out the forging (about 2 s at forging level 50)
+and closes the reward screen. It never taps 加速 (speed-up), 快速兌換 (quick
+exchange), 兌換 (exchange) or 自動鍛造 (auto-forge), so universal materials are
+never spent; if quick exchange is ticked it does nothing. `--tabs`, `--tiers` and
+`--keep-gold` narrow what it makes.
+
 ## City war mode (19:00–20:00 Taiwan time)
 
 During the alliance city war, `終端機版-城戰.command` keeps sending fleets to the
@@ -395,6 +406,7 @@ misclassification.
 | `waterbot/audit.py` | Classify footage and render contact sheets for visual audit |
 | `waterbot/probe_frames.py` | OCR dump for a single image |
 | `waterbot/siege.py`, `siege_bot.py` | City-war screen reading and loop |
+| `waterbot/forge.py`, `forge_bot.py` | Equipment-factory forging: screen reading and next step, loop and pre-tap checks |
 | `gui/` | Tkinter interface: `app.py` window, `widgets.py` custom-drawn buttons and colours, `runner.py` starts / pauses / stops the existing scripts, `records.py` reads the progress record |
 | `docs/game-knowledge.md` | **Game knowledge base** (Chinese): screens, positions, OCR misreads, game rules and outside sources, each marked as measured or second-hand |
 | `tests/` | Regression suite and real-screen fixtures |

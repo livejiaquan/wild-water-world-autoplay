@@ -56,9 +56,9 @@ WIN_W = 640         # 視窗最寬多少（實際上取這個和半個螢幕較�
 LEFT_W = 440        # 分段切換的寬度、說明文字換行寬度
 WINDOW_TITLE = "刷關・城戰・工坊 控制台"
 
-TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊", "rank": "調職",
+TASK_NAMES = {"stage": "刷關", "siege": "城戰", "workshop": "工坊", "rank": "調職", "forge": "鍛造",
               "check": "檢查環境", "update": "更新程式"}
-MODES = ("stage", "siege", "workshop", "rank", "records", "notify")
+MODES = ("stage", "siege", "workshop", "rank", "forge", "records", "notify")
 PAGES = ("records", "notify")      # 只是看或設定的分頁，沒有東西可以「開始」
 # 工坊的四種跑法：(runner 用的代號, 按鈕上的字, 選到時下面的說明)
 WS_MODES = (
@@ -207,7 +207,7 @@ class App:
         self.pill = Pill(top)
         self.pill.pack(side="right", anchor="n", pady=(4, 0))
 
-        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "調職", "紀錄", "通知"], self.select_mode,
+        self.seg = Segmented(self.page, ["刷關", "城戰", "工坊", "調職", "鍛造", "紀錄", "通知"], self.select_mode,
                              width=LEFT_W, height=40)
         self.seg.pack(anchor="w", pady=(12, 12))
 
@@ -343,6 +343,18 @@ class App:
         Toggle(f, "只掃描並列出建議，不變更職位", self.rank_preview).pack(anchor="w")
         tk.Label(f, text="未開啟「只掃描」時，按開始就會先降再升。", bg=CARD,
                  fg=AMBER, font=font(13)).pack(anchor="w", pady=(8, 0))
+
+        # 裝備廠鍛造 ---------------------------------------------------
+        f = tk.Frame(self.mode_card, bg=CARD)
+        self.mode_frames["forge"] = f
+        tk.Label(f, text="裝備廠鍛造", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(anchor="w")
+        tk.Label(f, text="遊戲先停在裝備廠的鍛造畫面。槍械、防具、兵刃依序做，"
+                         "每種材料做到不夠一份為止。不按加速、不勾快速兌換、不按兌換，"
+                         "通用材料一個都不用；「快速兌換」勾起來就不做。",
+                 bg=CARD, fg=MUTED, font=font(13), wraplength=LEFT_W - 50,
+                 justify="left").pack(anchor="w", pady=(6, 10))
+        self.forge_dry = tk.BooleanVar(value=False)
+        Toggle(f, "試跑：只說它想做什麼，不點", self.forge_dry).pack(anchor="w")
 
         self._build_notify_page()
 
@@ -686,6 +698,8 @@ class App:
         try:
             if tab == "rank":
                 self.run.start_rank(apply=not self.rank_preview.get())
+            elif tab == "forge":
+                self.run.start_forge(dry_run=self.forge_dry.get())
             elif tab == "workshop":
                 self.run.start_workshop(self.ws_mode)
                 self.ws_running = self.ws_mode
@@ -814,7 +828,7 @@ class App:
         self.refresh_records(force=True)
 
     def show_game(self):
-        found, text = find_game(owner_only=self.mode == "rank")
+        found, text = find_game(owner_only=self.mode in ("rank", "forge"))
         color = GREEN if found else RED
         if not found and self.mode == "stage" and self.stage_auto.get():
             text, color = "遊戲還沒開，按開始刷關會幫你打開", AMBER     # 只有刷關會幫忙開遊戲
