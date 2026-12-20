@@ -109,6 +109,7 @@ BLANK_RECHECK = 300     # 當成污漬的格子，過幾秒再點一次確認（
 # 遊戲的自動合成（預設；--drag 是舊的拖曳合成）
 AUTO_SETTLE = 3.0       # 生產完最多等幾秒讓遊戲自己合完（她的錄影一路合到 7 級不到 1 秒）
 AUTO_STEP = 0.3         # 等的時候隔多久看一次棋盤
+VERIFY = object()        # check_auto_merging：先重讀格子再判斷
 AUTO_DUP_STOP = 2       # 連續幾次生出來的東西旁邊有一樣的卻沒被合掉，就當成遊戲沒開自動合成
 AUTO_NEED_TWO = 30      # 東西都有了卻一直沒交，幾秒後才當成「要兩個一樣的」（遊戲自動交單可能有延遲）
 BATCH_GAP = 0.7         # 連點生產器，每下之間隔幾秒（讓生出來的東西飛到位），之後自己調
@@ -222,6 +223,7 @@ class Bot:
         self.must_read = set()    # 自動合成改變過的格子：要點來讀名字，不用外觀猜
         self.fresh_cells = set()  # 最近一次生產後變了的格子（檢查遊戲有沒有真的在自動合成）
         self.dup_rounds = 0       # 連續幾次生出來的東西旁邊有一樣的卻沒被合掉
+        self.dup_verify = set()   # 為了上面那個判斷，已經點來重讀過的「一樣的那一顆」
         self.target = None        # 自動合成模式正在做的單：(order_sig, 獎勵)
         self.target_taps = 0      # 為這張單點了幾下生產器
         self.target_est = 0.0     # 開始做這張單時估要點幾下
@@ -890,6 +892,10 @@ class Bot:
             info = self.info_now(c.rc)
             if not info.name:
                 self.unreadable[c.rc] = time.time()
+                if c.rc in self.dup_verify:
+                    # 為了確認「一樣的那一顆」才重讀、卻讀不到：記的已經忘掉了，不會再被拿來比。
+                    # 留在 must_read 會讓 board_check 一直不看，遊戲自己交了單也不知道，繼續白點
+                    self.must_read.discard(c.rc)
                 if self.sel_ok:
                     self.selected, self.sel_known = None, False
                     note = f"{c.rc} 選起來了，下面卻讀不到名字"
@@ -1481,19 +1487,33 @@ class Bot:
 
     def check_auto_merging(self):
         """選了自動合成模式，遊戲卻沒開：生出來的東西旁邊有一樣的，一直沒被合掉。
-        回傳要停下來的原因，沒事回傳 None。剛變過的格子都讀到名字了才判斷。"""
-        if not self.fresh_cells or self.fresh_cells & self.must_read:
+        回傳要停下來的原因；要先重讀格子回傳 VERIFY（主迴圈這一輪什麼都不做，重看畫面）；
+        沒事回傳 None。剛變過的格子都讀到名字了才判斷。"""
+        if not self.fresh_cells or (self.fresh_cells | self.dup_verify) & self.must_read:
             return None
-        twin = None
+        twin, partners = None, set()
         for rc in self.fresh_cells:
             p = self.pieces.get(rc)
             if p is None or p.web or p.gen or rc in self.guessed or p.kind is None \
                     or p.kind.kind not in ("item", "use") or p.kind.is_max:
                 continue
             for q in self.pieces.values():
-                if q.rc != rc and q.key == p.key and not q.web and q.rc not in self.guessed:
+                if q.rc != rc and q.key == p.key and not q.web and not q.gen \
+                        and q.rc not in self.guessed:
                     twin = p
+                    partners.add(q.rc)
+        # 「一樣的那一顆」是以前讀的：遊戲可能早就把它原地合上去了，外觀又差不多看不出來
+        # （她 12/21：(4,6) 的魚餅 3 級被合成烤魚丸 5 級，外觀距離 2.89 < 3.0，程式還記成魚餅，
+        # 新生的魚餅就被當成「沒被合掉」，正常在合卻停下來叫她去開自動合成）。先點來重讀再算
+        verify = partners - self.dup_verify - self.fresh_cells
+        if twin is not None and verify:
+            self.must_read |= verify            # 下一輪 sync 會忘掉記的、點來讀名字
+            self.dup_verify |= verify
+            self.log.line(f"  生出來的 {twin.name}（{twin.level}級）好像有一樣的在 "
+                          f"{'、'.join(map(str, sorted(verify)))}，先點來重讀確認")
+            return VERIFY
         self.fresh_cells = set()
+        self.dup_verify = set()
         if twin is None:
             self.dup_rounds = 0
             return None
@@ -1732,6 +1752,7 @@ class Bot:
                     if c not in now_empty:
                         self.must_read.add(c)
                 self.fresh_cells = changed - now_empty
+                self.dup_verify = set()     # 重讀過的只算這一批，下一批要重新確認
             # 自動合成合過的不記：落在新格子上的可能已經是合過的高級品，會把產量記多
             # （自動合成模式改用「總數不變」學產率，見 board_check）
             if len(new) == 1 and done == 1 and gen is not None and gen.kind is not None \
@@ -2141,6 +2162,8 @@ def main(argv=None):
                 if bot.board_check(orders):
                     continue                    # 可能是遊戲自己交掉了：重掃訂單列確認
                 stop = bot.check_auto_merging()
+                if stop is VERIFY:
+                    continue                    # 先重讀「一樣的那一顆」，這一輪不規劃、不生產
                 if stop:
                     bot.evidence("stop", img, items, note=stop, force=True)
                     notify("工坊停下來了", stop)

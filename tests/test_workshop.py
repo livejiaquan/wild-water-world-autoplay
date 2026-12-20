@@ -568,6 +568,8 @@ class FakeGame:
         self.dead_done = False      # True：按「完成」沒反應  # True：點空格不會取消選取（實機還沒確認是哪一種）
         self.hide_sel = False       # True：整張畫面上看不到選取框（換台 Mac 偵測失敗）
         self.dead_taps = False      # True：點棋子沒反應（像點到蜘蛛網），選取不會變
+        self.morph = []             # [(第幾下點擊之後, 格子, 變成什麼)]：遊戲原地把它換掉
+        self.dead_after = []        # [(第幾下點擊之後, 格子)]：從那時候起這格點了沒反應
         self.events, self.bad = [], []
         self.drags = self.taps = 0
         self.notes = []
@@ -736,6 +738,14 @@ class FakeGame:
         return False
 
     def read_cells(self, img, grid):
+        for t, rc, piece in list(self.morph):
+            if self.taps >= t and rc in self.board:
+                self.board[rc] = piece
+                self.morph.remove((t, rc, piece))
+        for t, rc in list(self.dead_after):
+            if self.taps >= t:
+                self.dead_cells.add(rc)
+                self.dead_after.remove((t, rc))
         for t, rc, piece in list(self.appear):
             if self.taps >= t and rc not in self.board:
                 self.board[rc] = piece
@@ -1754,6 +1764,49 @@ log = run(game, "--auto-merge")
 check("遊戲沒開自動合成：停下來叫她去開", "自動合成棋子" in reason(log), True)
 check("遊戲沒開自動合成：最多白花 3 點體力", 20 - game.energy <= 3, True)
 check("遊戲沒開自動合成：沒有拖曳", game.drags, 0)
+
+# 她 12/21：程式記得的魚餅 3 級被遊戲原地合上去了，外觀差不多看不出來（2.89 < 3.0），
+# 新生的魚餅一直被當成「旁邊有一樣的沒合掉」，正常在合卻停下來。要先重讀那一顆再算
+def _stale_twin(auto, dead_at=None):
+    g = FakeGame({(4, 3): ("魚桶", 4), (0, 0): ("魚餅", 3)}, [(60, [("香煎魚排", 7)])],
+                 energy=150, selected=(4, 3))
+    g.auto_merge = g.auto_submit = auto
+    g.look_alike = {("魚餅漢堡", 8): ("魚餅", 3)}
+    g.morph = [(3, (0, 0), ("魚餅漢堡", 8))]
+    if dead_at is not None:
+        g.dead_after = [(dead_at, (0, 0))]
+    return g, run(g, "--auto-merge")
+
+
+game, log = _stale_twin(True)
+check("記得的那一顆其實被合上去了：不會誤停叫她去開自動合成", "自動合成棋子" in reason(log), False)
+check("記得的那一顆其實被合上去了：點來重讀，認出是魚餅漢堡",
+      ("先點來重讀確認" in log, "(0, 0) = 魚餅漢堡（等級8）" in log), (True, True))
+check("記得的那一顆其實被合上去了：單照樣交", [e for e in game.events if "deliver" in e],
+      ["auto-deliver+60"])
+game, log = _stale_twin(False)
+check("同一個棋盤、遊戲真的沒開自動合成：還是會停下來叫她去開", "自動合成棋子" in reason(log), True)
+check("同一個棋盤、遊戲真的沒開自動合成：最多白花 3 點體力", 150 - game.energy <= 3, True)
+game, log = _stale_twin(True, dead_at=2)
+check("要重讀的那一顆點了沒反應：不會誤停，單照樣交，交完不再白點",
+      ("自動合成棋子" in reason(log), [e for e in game.events if "deliver" in e],
+       150 - game.energy <= 70), (False, ["auto-deliver+60"], True))
+
+_b = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
+_b.auto = True
+for _p in (_pc((0, 0), "魚餅", 3), _pc((1, 1), "魚餅", 3), _pc((2, 2), "魚餅", 3)):
+    _b.pieces[_p.rc] = _p
+_b.fresh_cells = {(1, 1), (2, 2)}
+_r1 = _b.check_auto_merging()
+check("剛讀過的（也在這批新生的裡）不用重讀，只重讀以前記的那一顆",
+      (_r1 is B.VERIFY, _b.must_read, _b.dup_rounds), (True, {(0, 0)}, 0))
+_b.must_read.clear()                    # 假裝重讀完，還是魚餅 3 級
+_r2 = _b.check_auto_merging()
+check("重讀後還是一樣的：才算一次", (_r2, _b.dup_rounds, _b.dup_verify), (None, 1, set()))
+_b.fresh_cells = {(1, 1)}
+_b.pieces[(0, 0)] = P.Piece((0, 0), "魚餅", 3, gen=True)   # 有閃電（生產器）就不算「一樣的東西」
+del _b.pieces[(2, 2)]
+check("生產器不算一樣的那一顆", (_b.check_auto_merging(), _b.dup_rounds), (None, 0))
 
 # 要兩個一樣的單（圖鑑只看得出要什麼，看不出要幾個）：湊了一個沒交，就知道要兩個，停下來說
 game = FakeGame({(4, 3): ("魚桶", 4)}, [(50, [("魚丸", 4), ("魚丸", 4)])], energy=20,
