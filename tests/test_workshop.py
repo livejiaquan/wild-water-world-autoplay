@@ -1792,6 +1792,38 @@ check("要重讀的那一顆點了沒反應：不會誤停，單照樣交，交�
       ("自動合成棋子" in reason(log), [e for e in game.events if "deliver" in e],
        150 - game.energy <= 70), (False, ["auto-deliver+60"], True))
 
+# 記憶過期的另一個後果：總數看起來變少 → 誤判遊戲交了單，滑訂單列白找一遍（她 12/21 約 40 秒）。
+# 連點完總數應該剛好多「體力扣了幾」：對不上先重讀舊棋子，再判斷
+def _ledger(board, la, dead_at=None, orders=((60, [("香煎魚排", 7)]),)):
+    g = FakeGame({(4, 3): ("魚桶", 4), **board}, list(orders), energy=150, selected=(4, 3))
+    g.auto_merge = g.auto_submit = True
+    g.look_alike = la
+    if dead_at is not None:
+        g.dead_after = [(dead_at, (0, 0))]
+    return g, run(g, "--auto-merge")
+
+
+game, log = _ledger({(0, 0): ("烤魚丸", 5)}, {})
+_swipes = game.swipes
+game, log = _ledger({(0, 0): ("烤魚丸", 5)}, {("烤魚", 6): ("烤魚丸", 5)})
+check("原地合上去沒看出來：不會誤判成遊戲交單、白滑訂單列",
+      ("訂單列卻沒少單" in log, game.swipes, "(0, 0) = 烤魚（等級6）" in log), (False, _swipes, True))
+check("原地合上去沒看出來：真的交單照樣認得出來",
+      ("訂單 +60 被遊戲自動交掉了" in log, [e for e in game.events if "deliver" in e]),
+      (True, ["auto-deliver+60"]))
+game, log = _ledger({(0, 0): ("生魚片", 2), (6, 6): ("魚餅", 3)},
+                    {("魚餅", 3): ("生魚片", 2), ("魚丸", 4): ("魚餅", 3)})
+check("被合走的格子又落了長得像的新東西（記憶多算）：也不會誤判交單", "訂單列卻沒少單" in log, False)
+# 要重讀的那一顆點了沒反應：不能卡在 must_read（board_check 一直不看），也不能就這樣忘掉它
+# （少算它，總數又像「少了」）。放回原本記的、標成猜的，最差跟沒重讀一樣：舊版這裡花 24 體力；
+# 卡著不放 26、放掉不放回 28
+game, log = _ledger({(0, 0): ("烤魚丸", 5)}, {("烤魚", 6): ("烤魚丸", 5)}, dead_at=4,
+                    orders=[(40, [("烤魚", 6)]), (60, [("魚丸", 4)])])
+check("要重讀的那一顆點了沒反應：兩張單照樣交、照樣認得，體力不比沒重讀多",
+      ([e for e in game.events if "deliver" in e], log.count("被遊戲自動交掉了"),
+       "(0, 0) 點了沒有出現選取框" in log, 150 - game.energy <= 24),
+      (["auto-deliver+60", "auto-deliver+40"], 2, True, True))
+
 _b = B.Bot({"wid": 1, "x": 0, "y": 0, "w": 720, "h": 1000}, _Log())
 _b.auto = True
 for _p in (_pc((0, 0), "魚餅", 3), _pc((1, 1), "魚餅", 3), _pc((2, 2), "魚餅", 3)):

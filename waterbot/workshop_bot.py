@@ -110,6 +110,7 @@ BLANK_RECHECK = 300     # 當成污漬的格子，過幾秒再點一次確認（
 AUTO_SETTLE = 3.0       # 生產完最多等幾秒讓遊戲自己合完（她的錄影一路合到 7 級不到 1 秒）
 AUTO_STEP = 0.3         # 等的時候隔多久看一次棋盤
 VERIFY = object()        # check_auto_merging：先重讀格子再判斷
+LOSS_READ_MAX = 6       # 總數對不上時最多重讀幾顆（外觀變最多的先讀）
 AUTO_DUP_STOP = 2       # 連續幾次生出來的東西旁邊有一樣的卻沒被合掉，就當成遊戲沒開自動合成
 AUTO_NEED_TWO = 30      # 東西都有了卻一直沒交，幾秒後才當成「要兩個一樣的」（遊戲自動交單可能有延遲）
 BATCH_GAP = 0.7         # 連點生產器，每下之間隔幾秒（讓生出來的東西飛到位），之後自己調
@@ -237,6 +238,13 @@ class Bot:
         self.expect_done = False  # 剛剛連點的那幾下應該會把正在做的單做完
         self.merge_ok = False     # 親眼看過生出來的東西被遊戲自動合掉：之後才連點（沒開的話不白花）
         self.batch_gap = BATCH_GAP    # 連點間隔：有幾下遊戲沒收到（體力沒扣）就放慢，都收到就慢慢加快
+        # 總數守恆：連點完，生產器那幾條鏈的總數應該剛好多「體力扣了幾」個 1 級單位。
+        # 少了就是有格子被原地合上去、外觀又像到沒看出來（她 12/21 魚餅 3 → 烤魚丸 5，
+        # 距離 2.89 < 3.0），或遊戲自動交了單：先重讀那幾條鏈的舊棋子，再判斷是哪一種
+        self.conserve = None      # (連點前各產物鏈總數, 體力扣了幾)
+        self.batch_seen = set()   # 這批連點後變了、已經重讀過的格子
+        self.loss_verify = set()  # 為了總數對不上而重讀的格子
+        self.verify_old = {}      # 上面兩種重讀之前記的棋子：讀不到就放回去（標成猜的）
         self.rate_pending = None  # 剛連點完、等棋盤讀完再算產率：(生產器鏈, 生了幾個, 點之前各鏈總數)
         self.target_spent = 0     # 正在做的那張單已經花了幾點體力
         self.target_plan = None   # 開始做這張單時：(預估總體力, 開始時間, 要什麼)
@@ -884,6 +892,7 @@ class Bot:
                 break
             if c.rc != self.selected:
                 if not self.tap_safe(c.rc):
+                    self.give_up_verify(c)              # 只是為了確認才讀的：不敢點就算了，別卡住
                     continue
                 if not self.tap_cell(c.rc, "認棋子"):
                     return 1                # 這次點不下去（有人在用滑鼠、被蓋住）：重新看畫面
@@ -892,10 +901,7 @@ class Bot:
             info = self.info_now(c.rc)
             if not info.name:
                 self.unreadable[c.rc] = time.time()
-                if c.rc in self.dup_verify:
-                    # 為了確認「一樣的那一顆」才重讀、卻讀不到：記的已經忘掉了，不會再被拿來比。
-                    # 留在 must_read 會讓 board_check 一直不看，遊戲自己交了單也不知道，繼續白點
-                    self.must_read.discard(c.rc)
+                self.give_up_verify(c)
                 if self.sel_ok:
                     self.selected, self.sel_known = None, False
                     note = f"{c.rc} 選起來了，下面卻讀不到名字"
@@ -913,6 +919,7 @@ class Bot:
                 continue
             self.selected, self.sel_known = c.rc, True
             self.must_read.discard(c.rc)
+            self.verify_old.pop(c.rc, None)
             self.nosel.pop(c.rc, None)          # 讀到了：以前沒反應的次數不算數（不然整晚累積兩次就被當污漬）
             self.learn(c.rc, info)              # 合成出來的、外觀變了要重認：順便學名字
             self.learn_up(c.rc, info)
@@ -1260,6 +1267,7 @@ class Bot:
             self.expect_done = bool(act.detail.get("finish"))
             return self.generate(act.at, act.detail.get("batch", 1))
         self.ledger = None          # 自己用掉、收進倉庫、交單：棋盤上的東西本來就會變少
+        self.conserve = None
         self.expect_done = False
         self.rate_pending = None
         if act.kind == "tap":                       # 交單
@@ -1337,6 +1345,7 @@ class Bot:
         self.target, self.target_taps = None, 0
         self.target_spent, self.target_plan = 0, None
         self.ledger, self.bar_before = None, None
+        self.conserve = None
 
     def log_order(self, reward, how):
         """交掉正在做的那張單：在訂單紀錄.csv 加一列（這次的紀錄 zip 裡也放一份）。"""
@@ -1420,6 +1429,8 @@ class Bot:
         chains = {n.kind.chain for o in orders for n in o.needs if n.kind}
         items = P.items_of(self.pieces)
         now = {c: P._chain_on_board(items, c)[0] for c in chains}
+        if self.loss_check(now):
+            return True                 # 先重讀，下一輪用讀對的記憶再判斷
         prev, self.ledger = self.ledger, now
         dropped = prev is not None and any(now.get(c, 0) < t for c, t in prev.items())
         # 連點生產器那幾秒內，最後一樣東西做出來就被遊戲交掉了：前後都看不到它，總數也可能沒少。
@@ -1441,6 +1452,55 @@ class Bot:
         self.partial, self.partial_rescans = set(), 0
         self.scan_due = True
         self.log.line("  訂單要的東西從棋盤上少了，可能是遊戲自動交單：重掃訂單列確認")
+        return True
+
+    def give_up_verify(self, c):
+        """只是為了確認記憶才重讀（dup_verify / loss_verify）的格子，這次讀不到或不敢點：
+        不要留在 must_read（board_check 會一直不看，遊戲自己交了單也不知道，繼續白點），
+        把原本記的放回去、標成猜的：總數不會因為少算它而看起來像「少了」（又誤判交單），
+        猜的也不會被拿去當「一樣的那一顆」。最差就是跟沒重讀一樣。"""
+        if c.rc not in self.dup_verify and c.rc not in self.loss_verify:
+            return
+        self.must_read.discard(c.rc)
+        old = self.verify_old.pop(c.rc, None)
+        if old is not None and c.rc not in self.pieces:
+            self.pieces[c.rc] = old
+            self.guessed.add(c.rc)
+            if c.sig is not None:
+                self.sigs[c.rc] = c.sig
+
+    def loss_check(self, now):
+        """總數對不上（比上次少，或連點完多出來的不等於體力扣掉的）：把那幾條鏈記憶裡的舊棋子
+        排進 must_read 重讀，回傳 True（這一輪先不判斷交單、不規劃）。每次對不上只重讀一次。"""
+        short = {c for c, t in (self.ledger or {}).items() if now.get(c, 0) < t}
+        if self.conserve is not None:
+            tot0, made = self.conserve
+            unknown = any(self.pieces.get(rc) is not None and self.pieces[rc].kind is None
+                          for rc in self.batch_seen)
+            # 多了也要查：一格被合走、新生的又剛好落在同一格而且長得像，記憶就會多算，
+            # 拿它當下一次的基準，之後讀對了反而像是「少了」，又誤判成遊戲交單
+            if not unknown and sum(self.chain_totals(tot0).values()) != sum(tot0.values()) + made:
+                short |= set(tot0)
+        verified, self.loss_verify = bool(self.loss_verify), set()
+        self.conserve = None
+        if not short or verified:
+            return False
+        now_t = time.time()
+        sus = [rc for rc, p in self.pieces.items()
+               if p.kind is not None and p.kind.chain in short and not p.web and not p.gen
+               and rc not in self.batch_seen and now_t - self.unreadable.get(rc, 0) > 120]
+        if not sus:
+            return False
+
+        def moved(rc):                  # 外觀跟讀名字那時差多少：被換掉的通常差比較多
+            c = self.cells.get(rc)
+            return W.sig_dist(self.sigs.get(rc), c.sig if c else None)
+        sus = set(sorted(sus, key=moved, reverse=True)[:LOSS_READ_MAX])
+        self.loss_verify = sus
+        self.verify_old.update({rc: self.pieces[rc] for rc in sus})
+        self.must_read |= sus
+        self.log.line(f"  {'、'.join(sorted(short))} 的總數對不上，先重讀 "
+                      f"{'、'.join(map(str, sorted(sus)))} 確認（可能被原地合上去了，也可能是遊戲交了單）")
         return True
 
     def chain_totals(self, chains):
@@ -1509,6 +1569,7 @@ class Bot:
         if twin is not None and verify:
             self.must_read |= verify            # 下一輪 sync 會忘掉記的、點來讀名字
             self.dup_verify |= verify
+            self.verify_old.update({rc: self.pieces[rc] for rc in verify if rc in self.pieces})
             self.log.line(f"  生出來的 {twin.name}（{twin.level}級）好像有一樣的在 "
                           f"{'、'.join(map(str, sorted(verify)))}，先點來重讀確認")
             return VERIFY
@@ -1693,6 +1754,8 @@ class Bot:
         prods = wd.PRODUCES.get(gen.kind.chain, []) if gen is not None and gen.kind is not None else []
         outs = [c for c, _ in prods] if prods and all(gen.kind.level >= lv for _, lv in prods) else []
         totals0 = self.chain_totals(outs)
+        every = [c for c, _ in prods]           # 守恆要看全部產物（這一級還沒開的那條，總數就不會變）
+        every0 = self.chain_totals(every)
         if not self.tap_cell(rc, "生產" if n == 1 else f"生產 1/{n}"):
             return None
         done = 1
@@ -1753,6 +1816,11 @@ class Bot:
                         self.must_read.add(c)
                 self.fresh_cells = changed - now_empty
                 self.dup_verify = set()     # 重讀過的只算這一批，下一批要重新確認
+                self.batch_seen = changed - now_empty
+                self.loss_verify = set()
+                self.verify_old = {}
+                # 體力扣了幾下是算得出來的才比（體力讀不到就不知道該多幾個）
+                self.conserve = (every0, made) if paid and every else None
             # 自動合成合過的不記：落在新格子上的可能已經是合過的高級品，會把產量記多
             # （自動合成模式改用「總數不變」學產率，見 board_check）
             if len(new) == 1 and done == 1 and gen is not None and gen.kind is not None \
@@ -2048,7 +2116,7 @@ def main(argv=None):
                     log.line("有人在用滑鼠或鍵盤，等停手再繼續")
                     busy_said = True
                     bot.guessed.update(bot.pieces)  # 她可能自己動了棋子：之後要用到的先重新確認
-                    bot.ledger = None
+                    bot.ledger = bot.conserve = None
                 time.sleep(0.5)
                 continue
             busy_said = False
