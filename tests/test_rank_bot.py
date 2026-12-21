@@ -93,6 +93,27 @@ class RankFlow(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '一直重疊'):
                 bot.page(game)
 
+    def test_dialog_name_found_at_larger_size(self):
+        rng = np.random.default_rng(3)
+        row, other = (np.full((126, 554, 3), 225, np.uint8) for _ in range(2))
+        for r in (row, other):
+            r[12:34, 140:260] = rng.integers(0, 255, (22, 120, 1))     # a "name"
+        dialog = np.full((1440, 1004, 3), 225, np.uint8)
+        big = cv2.resize(row[2:46, 132:420], None, fx=1.3, fy=1.3)
+        dialog[530:530 + big.shape[0], 310:310 + big.shape[1]] = big
+        self.assertGreater(bot.name_match(dialog, row), .85)
+        self.assertLess(bot.name_match(dialog, other), .85)
+
+    def test_stop_before_confirm_changes_nothing(self):
+        def refuse(game, member, target):
+            raise RuntimeError('任命視窗與目標玩家不符')
+        with patch.object(bot, 'read_roster', side_effect=lambda game: self.roster), \
+                patch.object(bot, 'open_and_tick', side_effect=refuse), \
+                patch('builtins.print') as shown:
+            with self.assertRaisesRegex(bot.Untouched, '沒有改動任何人的職位'):
+                bot.run(None, True)
+        self.assertFalse(any('只剩' in str(c) for c in shown.call_args_list))
+
     def test_header_transition(self):
         a = np.zeros((1440, 1004, 3), np.uint8)
         self.assertTrue(bot.stable_header(a))

@@ -61,17 +61,29 @@ def checked(a, x, y):
                             (part[:, :, 1] > 175)) > 75
 
 
-def name_image(crop):
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    x, y, w, h = cv2.boundingRect((gray < 140).astype(np.uint8))
-    require(w > 3 and h > 5, '看不清玩家名字')
-    return cv2.resize(gray[y:y+h, x:x+w], (320, 40))
+def name_match(dialog, row):
+    """How well the row's name appears in the edit dialog, whose font is about 1.3x
+    larger. Searched over sizes instead of stretching both to one box: stretching
+    scored the right member 0.80-0.97 depending on resolution and stopped a real run
+    (12/21); searched, the right member scored .945-.957 and the other 51 at most .70."""
+    area = cv2.cvtColor(dialog[525:600, 300:840], cv2.COLOR_BGR2GRAY)
+    name = cv2.cvtColor(row[2:46, 132:420], cv2.COLOR_BGR2GRAY)
+    best = 0.0
+    for size in np.arange(1.0, 1.75, .05):
+        t = cv2.resize(name, None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
+        if t.shape[0] <= area.shape[0] and t.shape[1] <= area.shape[1]:
+            best = max(best, float(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max()))
+    return best
+
+
+class Untouched(RuntimeError):
+    """Stopped before 確定 was pressed: no rank was changed."""
 
 
 def validate_edit(a, row, selected, original):
     require('升級/降級' in text(a[425:505, 350:650]), '未辨識到升級/降級')
     require('確定' in text(a[882:969, 400:606]), '未辨識到任命按鈕')
-    require(similarity(name_image(a[535:592, 315:825]), name_image(row[4:44, 135:])) > .70 and
+    require(name_match(a, row) > .85 and
             similarity(a[542:670, 183:309], row[26:100, 26:100]) > .73,
             '任命視窗與目標玩家不符')
     b, g, r = a[625:635, 334:344].mean(axis=(0, 1))
@@ -257,7 +269,8 @@ def read_roster(game):
     return groups
 
 
-def change(game, member, target):
+def open_and_tick(game, member, target):
+    """Find the row, open 管理 and tick the target box. Nothing is changed yet."""
     original = member['rank']
     require({original, target} == {2, 3}, '只能調整 R2 和 R3')
     row = member['rows'][0]
@@ -279,6 +292,13 @@ def change(game, member, target):
     validate_edit(game.frame('edit'), row, original, original)
     game.send((BOX[target], 754))
     validate_edit(game.frame('edit'), row, target, original)
+
+
+def change(game, member, target):
+    try:
+        open_and_tick(game, member, target)
+    except RuntimeError as error:
+        raise Untouched(f'{error}（還沒按確定，沒有改動任何人的職位）') from error
     game.send((502, 926))
     time.sleep(.7)
     a = game.frame('confirm')
@@ -352,6 +372,8 @@ def run(game, apply):
             demote = down[0]
             try:
                 roster, moved = verified_change(game, roster, demote, 2)
+            except Untouched:
+                raise
             except (ValueError, RuntimeError):
                 print(f"降職途中停止。若 R3 只剩 19 人，請把 {candidate['name']}（{candidate['score']}）"
                       f"升到 R3，或把 {demote['name']} 升回 R3")
