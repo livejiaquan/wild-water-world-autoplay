@@ -93,13 +93,16 @@ def validate_edit(a, row, selected, original):
 
 
 BOX = {3: 357, 2: 482, 1: 607}
+RANK_TITLE = {3: '精英', 2: '正式'}
 
 
 def validate_prompt(a, target):
     require('職位變更' in text(a[395:485, 300:700]), '無法辨識任命提示')
+    require(target in RANK_TITLE, '無法確認目標職位')
     body = text(a[500:770, 130:870])
-    require(re.findall(r'R\d+', body) == [f'R{target}'] and '任命' in body
-            and target in (2, 3), '無法確認目標職位，未按確定')
+    normal = re.search(rf'的職位變更為{RANK_TITLE[target]}[嗎吗?？]*$', body)
+    event = re.findall(r'R\d+', body) == [f'R{target}'] and '任命' in body
+    require(bool(normal or event), f'無法確認目標職位（讀到：{body}）')
     require('今日不再提示' in text(a[775:855, 430:750])
             and '確定' in text(a[888:996, 540:790]), '提示內容不符')
 
@@ -303,12 +306,15 @@ def change(game, member, target):
     time.sleep(.7)
     a = game.frame('confirm')
     if '職位變更' in text(a[395:485, 300:700]):
-        validate_prompt(a, target)
-        if not checked(a, 411, 816):
-            game.send((411, 816))
-            a = game.frame('confirm')
+        try:
             validate_prompt(a, target)
-            require(checked(a, 411, 816), '未成功勾選今日不再提示')
+            if not checked(a, 411, 816):
+                game.send((411, 816))
+                a = game.frame('confirm')
+                validate_prompt(a, target)
+                require(checked(a, 411, 816), '未成功勾選今日不再提示')
+        except RuntimeError as error:
+            raise Untouched(f'{error}（還沒按確定，沒有改動任何人的職位）') from error
         game.send((663, 940))
     page(game)
 

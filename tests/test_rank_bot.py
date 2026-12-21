@@ -58,12 +58,34 @@ class RankFlow(unittest.TestCase):
         self.execute()
         self.assertEqual(self.calls[0], ('21', 3))
 
+    def test_accept_real_prompt(self):
+        a = np.zeros((1440, 1004, 3), np.uint8)
+        cases = [
+            (2, '確定將茉茉⑤的職位變更為正式嗎？'),
+            (3, '確定將player01的職位變更為精英嗎?'),
+            (2, '任命為R2後，是否確認任命？'),
+        ]
+        for target, body in cases:
+            with patch.object(bot, 'text', side_effect=['職位變更', body, '今日不再提示', '確定']):
+                bot.validate_prompt(a, target)
+
     def test_reject_wrong_prompt(self):
         a = np.zeros((1440, 1004, 3), np.uint8)
-        for body in ['任命為R1', '任命為R3', '是否確認', '將R2任命為R1']:
+        cases = [
+            (2, '任命為R1'),
+            (2, '任命為R3'),
+            (2, '是否確認'),
+            (2, '將R2任命為R1'),
+            (2, '確定將茉茉⑤的職位變更為後備嗎？'),
+            (2, '確定將茉茉⑤的職位變更為精英嗎？'),
+            (2, '確定將的職位變更為正式的職位變更為後備嗎？'),
+            (3, '確定將茉茉⑤的職位變更為正式嗎？'),
+            (1, '確定將茉茉⑤的職位變更為後備嗎？'),
+        ]
+        for target, body in cases:
             with patch.object(bot, 'text', side_effect=['職位變更', body]):
                 with self.assertRaises(RuntimeError):
-                    bot.validate_prompt(a, 2)
+                    bot.validate_prompt(a, target)
 
     def test_stale_checkbox(self):
         game = bot.Game.__new__(bot.Game)
@@ -112,6 +134,19 @@ class RankFlow(unittest.TestCase):
                 patch('builtins.print') as shown:
             with self.assertRaisesRegex(bot.Untouched, '沒有改動任何人的職位'):
                 bot.run(None, True)
+        self.assertFalse(any('只剩' in str(c) for c in shown.call_args_list))
+
+    def test_stop_on_confirm_prompt_changes_nothing(self):
+        from unittest.mock import MagicMock
+        game = MagicMock()
+        game.frame.return_value = np.zeros((1440, 1004, 3), np.uint8)
+        with patch.object(bot, 'read_roster', side_effect=lambda g: self.roster), \
+                patch.object(bot, 'open_and_tick'), \
+                patch.object(bot.time, 'sleep'), \
+                patch.object(bot, 'text', side_effect=['職位變更', '職位變更', '確定將茉茉的職位變更為後備嗎？']), \
+                patch('builtins.print') as shown:
+            with self.assertRaisesRegex(bot.Untouched, '沒有改動任何人的職位'):
+                bot.run(game, True)
         self.assertFalse(any('只剩' in str(c) for c in shown.call_args_list))
 
     def test_header_transition(self):
