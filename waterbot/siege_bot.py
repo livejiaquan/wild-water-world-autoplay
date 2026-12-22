@@ -61,6 +61,7 @@ REWARD_OPEN_FAILS = 2   # 連續幾次沒打開，這次執行就不領了（不
 PANEL_STALE = 20        # 只領獎勵停在面板上：倒數該到了過幾秒寶箱還沒出現，就關掉面板重開一次
 OPENING_FOR = 8         # 點了正中央之後幾秒內，城市彈窗出來就按前往（之後出現的彈窗當成使用者自己開的）
 PEEK_EVERY = 20         # 地圖上讀不到「我的艦隊」那一排時，每隔幾秒進艦隊視窗看一次
+POPUP_GONE = 3          # 自己叫出來的彈窗，連續幾張讀成「看不到我的艦隊的地圖」才當它關掉了
 HOLD_AFTER_LEAVE = 4    # 剛從艦隊視窗回地圖，等幾秒讓左下角的狀態更新再看
 HOLD_NOTHING_DONE = 20  # 地圖寫空閒、進去卻沒有能派能修的：隔幾秒再進去，不要一直開開關關
 HOLD_PEEK = 2           # 畫面有可能要花錢的字時，隔幾秒再看一次（期間什麼都不點）
@@ -174,6 +175,7 @@ def main():
     stay = not args.wait_in_dialog or args.reward_only
     opening_until = 0.0      # 程式自己點了正中央，這個時間之前出現的城市彈窗可以按前往
     own_popup = False        # 眼前這個城市彈窗是程式自己叫出來的（彈窗關掉前都算）
+    popup_gone = 0           # 自己叫出來的彈窗開著時，連續幾張讀成地圖
     hold_until = 0.0         # 剛從艦隊視窗回地圖，這個時間之前先不要再進去
     next_peek = 0.0          # 讀不到「我的艦隊」那一排時，下次進去看的時間
     did_in_dialog = False    # 這次進艦隊視窗有沒有派出去或按維修
@@ -326,7 +328,11 @@ def main():
             map_sig = mf
             log.line("地圖上的我的艦隊：" + ("讀不到" if not mf else "／".join(mf)))
         if screen.kind == "city":
-            own_popup = own_popup or now < opening_until
+            own_popup, popup_gone = own_popup or now < opening_until, 0
+        elif own_popup and screen.kind == "map" and not mf and popup_gone + 1 < POPUP_GONE:
+            # 彈窗會蓋住左下角「我的艦隊」，看不到那一排的「地圖」多半是彈窗沒認出來
+            # （她 12/22：跑馬燈蓋住標題）。讀錯一張就忘記彈窗是自己開的，之後就不敢按前往
+            popup_gone += 1
         elif screen.kind != "unknown":
             own_popup = False       # 彈窗關掉了（讀不懂的一幀不算，可能是動畫）
         if args.reward_only:

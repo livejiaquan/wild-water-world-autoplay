@@ -314,6 +314,67 @@ finished, _ = run(game, seconds=2.0)
 siege_bot.OPENING_FOR, siege_bot.UNCLEAR_TITLE_MAX = saved_open, saved_max
 check("按了進攻、派出去", (taps(game, GO_AT) >= 1, game.f[0]["sent"] >= 1), (True, True))
 
+print("\n── 自己叫出來的彈窗中途被誤讀成地圖一次、又過了 OPENING_FOR：還是要按前往 ──")
+# 她 12/22：彈窗開著，跑馬燈蓋過標題的那一張讀成地圖，程式就忘了彈窗是自己開的，
+# 之後「前往」讀到了也不按（19:04–19:13 一支都沒派）
+saved_open = siege_bot.OPENING_FOR
+siege_bot.OPENING_FOR = 0.15
+game = FakeGame(panel=True)
+game.f[0].update(bar=0.99, sel=False)
+game.f[1].update(status="garrison")
+plain_screen = game.screen
+popup_seen = [None, False]      # 彈窗什麼時候開的、誤讀過了沒
+
+
+def misread_popup():
+    siege_bot.PEEK_EVERY = 20                      # 跟實際一樣，不會馬上又去點正中央
+    s = plain_screen()
+    if s.kind != "city" or game.f[0]["sent"]:
+        return s
+    popup_seen[0] = popup_seen[0] or time.time()
+    age = time.time() - popup_seen[0]
+    if age > 0.3 and not popup_seen[1]:            # 跑馬燈那一張：讀成地圖、左下角讀不到
+        popup_seen[1] = True
+        return SiegeScreen("map", size=(W, H))
+    if age < 0.5:                                  # 「前往」還讀不到，拖過 OPENING_FOR
+        s.buttons = {"守軍": (300, 900)}
+    return s
+
+
+game.screen = misread_popup
+finished, _ = run(game, seconds=2.0)
+siege_bot.OPENING_FOR = saved_open
+check("中途真的有誤讀過一張", popup_seen[1], True)
+check("按了前往、派出去", (taps(game, GO_AT) >= 1, game.f[0]["sent"] >= 1), (True, True))
+
+print("\n── 自己叫出來的彈窗關掉之後，使用者再開的彈窗不搶著按 ──")
+saved_open = siege_bot.OPENING_FOR
+siege_bot.OPENING_FOR = 0.15
+game = FakeGame(panel=True)
+game.f[0].update(bar=0.99, sel=False)
+game.f[1].update(status="garrison")
+plain_screen2 = game.screen
+t0 = [None]
+
+
+def closed_then_user():
+    s = plain_screen2()
+    if s.kind == "city" and t0[0] is None:
+        t0[0] = time.time()
+        s.buttons = {"守軍": (300, 900)}
+        return s
+    if t0[0] is None:
+        return s
+    if time.time() - t0[0] < 0.3:                  # 彈窗關掉、回到讀得到左下角的地圖
+        return SiegeScreen("map", size=(W, H), map_fleets=["timer", "garrison", "garrison"])
+    return SiegeScreen("city", city="堡壘F2", buttons={"前往": GO_AT}, size=(W, H))
+
+
+game.screen = closed_then_user
+finished, _ = run(game, seconds=1.2)
+siege_bot.OPENING_FOR = saved_open
+check("沒按前往", taps(game, GO_AT), 0)
+
 print("\n── 讀不到「我的艦隊」那一排：隔一陣子進去看一次，不會整場不派 ──")
 game = FakeGame(panel=True)
 real_screen = game.screen

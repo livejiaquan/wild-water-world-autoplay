@@ -369,6 +369,52 @@ img = cv2.imread(os.path.join(FIX, "city_popup_sentry_J8.jpg"))
 s = siege.read(img, ocr(img), want_list=False)
 check("實機截圖：哨塔J8 的彈窗讀得到城市名稱", (s.kind, s.city), ("city", "哨塔J8"))
 
+print("\n── 她 12/22 的實機截圖：小視窗開著，程式卻說叫不出來、沒按前往 ──")
+# 跑馬燈蓋住標題，舊版當成地圖一直點正中央；營地F9 那座城的「前往」疊在地圖的
+# 「7級工廠」上，讀成「z往」「7往」，舊版一直等「還沒完全出現」。
+# 四顆鈕的圓圈中心目視在 x = 401 / 551 / 698 / 847、y = 1446，半徑約 57。
+for name, city in (("popup_banner_F8", None), ("popup_banner_F9", None),
+                   ("popup_merged_labels_F8", None), ("popup_go_overlap_F9", "營地F9")):
+    img = cv2.imread(os.path.join(FIX, name + ".jpg"))
+    s = siege.read(img, ocr(img), want_list=False)
+    check(f"{name} 認成城市彈窗", (s.kind, s.city), ("city", city))
+    a = siege.plan(s, None, centre_only=True, stay_on_map=True, may_open=True)
+    check(f"{name} 按前往", (a.kind, a.why.endswith("按前往")), ("tap", True))
+    check(f"{name} 點在圓圈裡（離中心 < 40）",
+          a.at is not None and np.hypot(a.at[0] - 847, a.at[1] - 1446) < 40, True)
+
+POPUP = [("集結", 0.32, 0.81), ("徵募", 0.44, 0.81), ("守軍", 0.56, 0.81)]
+no_ocr = lambda *a, **k: []   # noqa: E731
+s = siege.read(blank, fake(MAP, *POPUP), ocr_fn=no_ocr)
+check("沒標題、讀到集結／徵募／守軍 → 城市彈窗", s.kind, "city")
+a = siege.plan(s, None, centre_only=True)
+check("第四顆讀不到 → 不猜位置，先不點", a.kind, "wait")
+check("→ 說得出是讀不到按鈕", "讀不到「前往」" in a.why, True)
+s = siege.read(blank, fake(MAP, *POPUP), ocr_fn=lambda *a, **k: [("前往", 100, 100, 1.0)])
+check("整張讀不到、放大那一格讀到 → 按前往", siege.go_button(s)[0] if siege.go_button(s) else None, "前往")
+for label in ("宣戰", "取消宣戰", "宣戰往"):
+    s = siege.read(blank, fake(MAP, *POPUP, (label, 0.68, 0.81)),
+                   ocr_fn=lambda *a, **k: [(label, 100, 100, 1.0)])
+    check(f"第四顆是「{label}」→ 不按", siege.go_button(s), None)
+for name, texts in [("只有一個「守軍」", [MAP, ("守軍", 0.56, 0.81)]),
+                    ("不在同一排", [MAP, ("集結", 0.32, 0.60), ("守軍", 0.56, 0.81)]),
+                    ("聊天室", [MAP, ("集結", 0.32, 0.90), ("守軍", 0.56, 0.90)])]:
+    s = siege.read(blank, fake(*texts), ocr_fn=no_ocr)
+    check(f"{name} 不算彈窗", s.kind, "map")
+s = siege.read(blank, fake(("城市：", 0.4, 0.30), *POPUP, ("快前往F8", 0.4, 0.92)), ocr_fn=no_ocr)
+check("聊天室的「前往」不會被當成按鈕", siege.go_button(s), None)
+
+print("\n── 不按前往的時候，要說出真正的原因 ──")
+s = siege.SiegeScreen("city", city="營地F9", buttons={"前往": (1, 1)}, size=(W, H))
+a = siege.plan(s, None, centre_only=True, stay_on_map=True, may_open=False)
+check("看不到我的艦隊 → 不說「沒有空閒的艦隊」", ("沒有空閒" in a.why, a.kind), (False, "wait"))
+s.map_fleets = ["timer", "garrison"]
+a = siege.plan(s, None, centre_only=True, stay_on_map=True, may_open=False)
+check("看得到而且都在忙 → 說沒有空閒的艦隊", "沒有空閒的艦隊" in a.why, True)
+s = siege.SiegeScreen("map", size=(W, H))
+a = siege.plan(s, None, centre_only=True, stay_on_map=True, may_open=False)
+check("地圖上讀不到我的艦隊 → 不說「沒有空閒的艦隊」", ("沒有空閒" in a.why, a.kind), (False, "wait"))
+
 print()
 if fails:
     print(f"{len(fails)} 個失敗：")

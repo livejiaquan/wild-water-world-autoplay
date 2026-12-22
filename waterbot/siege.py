@@ -438,16 +438,79 @@ def _find(items, *keys):
     return None
 
 
-def _popup_buttons(items, w, h):
+ROW_LABELS = ("集結", "徵募", "守軍")     # 城市彈窗下排前三顆，前往／進攻在它們右邊
+
+
+def _popup_row(items, w, h):
+    """城市彈窗下排的那一排字：同一排、兩段以上的字裡認得出集結／徵募／守軍其中兩個。
+
+    回傳 (那一排的 y, 認得出來的最右邊那段字的 x)，不是彈窗就回 None。
+    只認一個不夠：地圖上玩家的名字或城市旁也讀到過「守軍」（12/22 實測）。"""
+    marks = []
+    for text, cx, cy, conf in items:
+        t = re.sub(r"\s+", "", text)
+        keys = [k for k in ROW_LABELS if k in t]
+        if keys and 0.55 < cy / h < 0.84 and 0.2 < cx / w < 0.75:
+            marks.append((cx, cy, keys))
+    for _, y, _ in marks:
+        row = [m for m in marks if abs(m[1] - y) < 0.015 * h]
+        if len(row) >= 2 and len({k for m in row for k in m[2]}) >= 2:
+            return sum(m[1] for m in row) / len(row), max(m[0] for m in row)
+    return None
+
+
+def _is_send(text):
+    """「前往」疊在地圖的字上會讀成「z往」「7往」（12/22 營地F9），有「往」就算。
+    那一格也可能是「宣戰」，字裡有「宣」一律不算。"""
+    return "往" in text and "宣" not in text
+
+
+def _find_send(img, items, row, ocr_fn):
+    """在彈窗那一排的最右邊找「前往」。回傳字的位置；讀不到就回 None，不猜。"""
+    h, w = img.shape[:2]
+    y, right = row
+    hit = None
+    for text, cx, cy, conf in items:
+        if _is_send(text) and abs(cy - y) < 0.015 * h and right <= cx < 0.85 * w:
+            hit = (cx, cy)
+            if re.sub(r"\s+", "", text) == SEND_BUTTON:
+                return hit                      # 單獨讀到兩個字，位置就是準的
+    if hit is None:
+        # 整張讀不到，把右邊那一格裁出來放大再讀
+        x0, x1 = int(0.60 * w), int(0.80 * w)
+        y0, y1 = int(y - 0.018 * h), int(y + 0.018 * h)
+        for z in (3, 4):
+            crop = cv2.resize(img[y0:y1, x0:x1], None, fx=z, fy=z,
+                              interpolation=cv2.INTER_CUBIC)
+            for text, cx, cy, conf in ocr_fn(crop):
+                if _is_send(text):
+                    hit = (x0 + cx / z, y0 + cy / z)
+            if hit:
+                break
+    if hit is None:
+        return None
+    # 字和旁邊的字黏成一段時，中心會偏到兩顆中間（實測偏 46px，圓圈半徑 57px）。
+    # 四顆鈕左右對稱，「集結」單獨讀到的話用它的對稱位置校正。
+    for text, cx, cy, conf in items:
+        if re.sub(r"\s+", "", text) == "集結" and abs(cy - y) < 0.015 * h:
+            if abs((w - cx) - hit[0]) < 0.06 * w:
+                hit = (w - cx, hit[1])
+    return hit
+
+
+def _popup_buttons(img, items, ocr_fn):
     """城市彈窗下排的按鈕 -> 位置。
 
     下排按鈕都在 y > 0.55（正中央的城市標籤在 0.51，不會算進來）。
     「進攻」要整段字就是進攻，而且在畫面中間那一帶：左側清單有
     「進攻營地F0」、最下面聊天室和任務也可能有「進攻」字樣，不能誤點。"""
+    h, w = img.shape[:2]
     low = [i for i in items if i[2] / h > 0.55]
     lift = int(ICON_ABOVE_LABEL * h)
     buttons = {}
-    for key in ("集結", "徵募", "守軍", SEND_BUTTON):
+    row = _popup_row(items, w, h)
+    # 認得出那一排時，「前往」只在那一排找（聊天室也會有人打「前往」）
+    for key in ROW_LABELS if row else (*ROW_LABELS, SEND_BUTTON):
         hit = _find(low, key)
         if hit:
             buttons[key] = (hit[1], hit[2] - lift)
@@ -456,6 +519,10 @@ def _popup_buttons(items, w, h):
                 and 0.25 < cx / w < 0.85 and cy / h < 0.84):
             buttons[ATTACK_KEY] = (cx, cy - lift)
             break
+    if row and ATTACK_KEY not in buttons:
+        send = _find_send(img, items, row, ocr_fn)
+        if send:
+            buttons[SEND_BUTTON] = (int(send[0]), int(send[1]) - lift)
     return buttons
 
 
@@ -506,7 +573,7 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
     title = _find(items, "城市：", "城市:")
     if title:
         name = _read_title(img, title, ocr_fn)
-        return SiegeScreen(kind="city", city=name, buttons=_popup_buttons(items, w, h),
+        return SiegeScreen(kind="city", city=name, buttons=_popup_buttons(img, items, ocr_fn),
                            size=(w, h), map_fleets=read_map_fleets(img, items, ocr_fn))
 
     # ---- 「城市爭奪戰」總覽面板（今日城戰任務、在線獎勵）
@@ -521,10 +588,12 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
 
     # ---- 沒讀到「城市：」標題的彈窗（使用者回報：敵方城市點正中央後有彈窗，
     # 程式卻不按下方的「進攻」）。標題讀不到時舊版會當成地圖，一直點正中央，
-    # 游標就一直閃。下排有一顆「進攻」就當成城市彈窗。放在面板判斷之後，
+    # 游標就一直閃。下排有一顆「進攻」、或認得出集結／徵募／守軍那一排，就當成
+    # 城市彈窗。後者是她 12/22 的情況：跑馬燈（某某斬獲 5 連勝）剛好蓋住標題，
+    # 10 張「叫不出彈窗」的截圖彈窗全都開著。放在面板判斷之後，
     # 面板裡的字才不會被當成彈窗。
-    buttons = _popup_buttons(items, w, h)
-    if ATTACK_KEY in buttons:
+    buttons = _popup_buttons(img, items, ocr_fn)
+    if ATTACK_KEY in buttons or _popup_row(items, w, h):
         return SiegeScreen(kind="city", city=None, buttons=buttons, titled=False,
                            size=(w, h), map_fleets=read_map_fleets(img, items, ocr_fn))
 
@@ -810,7 +879,12 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
         go = go_button(screen)
         if stay_on_map and not may_open:
             # 不是程式自己叫出來的彈窗（使用者自己點城市看守軍之類）：不要搶著按前往
-            return Action("wait", seconds=1, why="城市彈窗開著，但沒有空閒的艦隊，不按前往")
+            if screen.map_fleets:
+                return Action("wait", seconds=1, why="城市彈窗開著，但沒有空閒的艦隊，不按前往")
+            return Action("wait", seconds=1,
+                          why="這個城市彈窗不是程式點開的，先不按前往（關掉彈窗就會繼續派兵）")
+        if not screen.titled and not go:
+            return Action("wait", seconds=0.5, why="城市彈窗開著，還讀不到「前往」或「進攻」，再看一次")
         if screen.city is None:
             # 沒有標題的彈窗是點正中央叫出來的，就是使用者對準的城市。
             # 沒指定目標時直接按；有指定目標就不能確認是不是同一座，先別按。
@@ -823,7 +897,7 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
         # 敵方城市的彈窗是「進攻」不是「前往」（使用者回報），按下去一樣進選擇艦隊
         if go:
             return Action("tap", go[1], why=f"城市是「{screen.city}」，按{go[0]}")
-        return Action("wait", seconds=1, why="城市彈窗還沒完全出現")
+        return Action("wait", seconds=1, why="城市彈窗開著，還讀不到「前往」或「進攻」，再看一次")
 
     if screen.kind == "panel":
         if screen.online and screen.online.ready_at:
@@ -850,8 +924,11 @@ def plan(screen, target, items=(), camera_on_city=False, center_tries=0,
             if "idle" in (screen.map_fleets or ()):
                 return Action("wait", seconds=1,
                               why=f"剛從艦隊視窗回來，等一下再進去看（我的艦隊：{names}）")
+            if not names:
+                return Action("wait", seconds=1,
+                              why="讀不到左下角「我的艦隊」，留在地圖上，隔一陣子進去看一次")
             return Action("wait", seconds=1,
-                          why=f"沒有空閒的艦隊，留在地圖上（我的艦隊：{names or '讀不到'}）")
+                          why=f"沒有空閒的艦隊，留在地圖上（我的艦隊：{names}）")
         # 鏡頭已經停在城市上（剛按過前往、或剛出征完）：直接點正中央的城市
         if screen.size[0] and (centre_only
                                or (camera_on_city and center_tries < CENTER_TRIES)):
