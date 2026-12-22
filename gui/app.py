@@ -65,9 +65,15 @@ WS_MODES = (
     ("look", "只看不點", "開工前自檢：權限、視窗、棋盤位置、通知。一下都不點，跑完會打開標註圖。"
                          "第一次用、或換了視窗大小時先跑這個。"),
     ("dry", "試跑", "會點棋子和訂單來認東西，說它下一步想做什麼就停。不生產、不交單。"),
-    ("run", "正式跑", "一次做一張單：只點生產器，合成和交單讓遊戲自己做，一直跑到體力用完。"
-                     "遊戲裡要先打開工坊左下角齒輪的「自動合成棋子」。"),
+    ("run", "正式跑", "生產、合成、交單，一直跑到體力用完。"),
     ("nogen", "不生產", "不點生產器、不花體力：只交單、收家園幣、開箱子。"),
+)
+# 合成方式：(代號, 按鈕上的字, 說明)。遊戲齒輪裡的開關要跟選的一樣，不一樣程式會停下來說
+WS_MERGE = (
+    ("auto", "自動合成", "先把齒輪裡「自動合成」「自動提交」都打開。\n"
+                         "比較快：只點生產器，合成和交單讓遊戲做。"),
+    ("drag", "手動合成", "先把齒輪裡「自動合成」「自動提交」都關掉。\n"
+                         "比較慢，但做好的東西不會被合掉。"),
 )
 WS_LOOK_PNG = os.path.join(OUT, "workshop", "look.png")
 # 工坊輸出裡要另外釘在紀錄上方的幾行：(這行裡有的字, 釘在哪一格)
@@ -119,6 +125,7 @@ class App:
         self.collapsed = False            # 上面的設定卡片收起來了（把空間讓給執行紀錄）
         self.mode = "stage"
         self.ws_mode = self.ws_running = "look"
+        self.ws_merge = "auto"
 
         root.title(WINDOW_TITLE)
         root.configure(bg=BG)
@@ -315,7 +322,7 @@ class App:
         self.mode_frames["workshop"] = f
         head = tk.Frame(f, bg=CARD)
         head.pack(fill="x")
-        tk.Label(head, text="家園工坊自動合成", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
+        tk.Label(head, text="家園工坊", bg=CARD, fg=TEXT, font=font(17, "bold")).pack(side="left")
         tk.Label(head, text="測試版", bg=mix(CARD, AMBER, 0.18), fg=AMBER,
                  font=font(12), padx=10, pady=2).pack(side="left", padx=12)
         tk.Label(f, text="遊戲先停在家園工坊的棋盤，看得到上面的訂單和整個棋盤。"
@@ -330,6 +337,15 @@ class App:
         self.ws_note = tk.Label(f, text="", bg=CARD, fg=TEXT, font=font(13),
                                 wraplength=LEFT_W - 50, justify="left", height=3, anchor="nw")
         self.ws_note.pack(anchor="w", fill="x", pady=(10, 0))
+        saved = load_settings().get("workshop_merge", "auto")
+        merges = [m[0] for m in WS_MERGE]
+        self.ws_merge_seg = Segmented(f, [m[1] for m in WS_MERGE], self.select_ws_merge,
+                                      width=LEFT_W - 40, height=36, bg=CARD)
+        self.ws_merge_seg.pack(anchor="w", pady=(6, 0))
+        self.ws_merge_note = tk.Label(f, text="", bg=CARD, fg=TEXT, font=font(13),
+                                      wraplength=LEFT_W - 50, justify="left", anchor="nw")
+        self.ws_merge_note.pack(anchor="w", fill="x", pady=(10, 0))
+        self.ws_merge_seg.select(merges.index(saved) if saved in merges else 0)
         self.ws_seg.select(keys.index(saved) if saved in keys else 0)
 
         f = tk.Frame(self.mode_card, bg=CARD)
@@ -374,7 +390,7 @@ class App:
             ("關卡", "通過時間", "花了多久", "試了幾次"), (64, 130, 96, 74))
         self.ws_stat_vars, self.ws_table = self._build_records(
             "workshop", f, records.summarize_workshop([]).keys(),
-            ("時間", "花的體力", "交單", "家園幣", "每點體力"), (120, 80, 60, 70, 80))
+            ("時間", "花的體力", "交單", "家園幣", "每點體力", "合成"), (110, 74, 54, 64, 72, 48))
         self.rec_frames["stage"].pack(fill="x")
 
     def _build_notify_page(self):
@@ -687,6 +703,12 @@ class App:
         self.ws_note.configure(text=note)
         save_settings(dict(load_settings(), workshop_mode=key))
 
+    def select_ws_merge(self, i):
+        key, _, note = WS_MERGE[i]
+        self.ws_merge = key
+        self.ws_merge_note.configure(text=note)
+        save_settings(dict(load_settings(), workshop_merge=key))
+
     def current_tab(self):
         return self.mode
 
@@ -701,7 +723,7 @@ class App:
             elif tab == "forge":
                 self.run.start_forge(dry_run=self.forge_dry.get())
             elif tab == "workshop":
-                self.run.start_workshop(self.ws_mode)
+                self.run.start_workshop(self.ws_mode, drag=self.ws_merge == "drag")
                 self.ws_running = self.ws_mode
                 self.show_pins(clear=True)
             elif tab == "stage":
@@ -859,7 +881,7 @@ class App:
             for r in runs[:200]:
                 self.ws_table.insert("", "end", values=(
                     f"{r.when:%m/%d %H:%M}", f"{r.energy} 點", f"{r.orders} 張",
-                    f"{r.coins} 個", r.rate_text))
+                    f"{r.coins} 個", r.rate_text, r.how or "—"))
         if not force:
             self.root.after(3000, self.refresh_records)
 

@@ -103,7 +103,8 @@ def summarize(clears, now=None, since=None):
 
 # ---- 工坊紀錄 ---------------------------------------------------------
 RUN_RE = re.compile(
-    r"^\s*(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})\s+(\d+)\s*點\s+(\d+)\s*張\s+(\d+)\s*個")
+    r"^\s*(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})\s+(\d+)\s*點\s+(\d+)\s*張\s+(\d+)\s*個"
+    r"(?:\s+\S+\s+(自動|手動))?")
 
 
 @dataclass
@@ -112,6 +113,7 @@ class Run:
     energy: int           # 這次花在生產上的體力
     orders: int           # 交了幾張單
     coins: int            # 拿到幾個家園幣
+    how: str = ""         # 合成方式：自動、手動；以前的紀錄沒記就是空的
 
     @property
     def rate_text(self):
@@ -122,9 +124,9 @@ def parse_run(line):
     m = RUN_RE.match(line)
     if not m:
         return None
-    y, mon, d, hh, mm, energy, orders, coins = (int(g) for g in m.groups())
+    y, mon, d, hh, mm, energy, orders, coins = (int(g) for g in m.groups()[:8])
     try:
-        return Run(datetime(y, mon, d, hh, mm), energy, orders, coins)
+        return Run(datetime(y, mon, d, hh, mm), energy, orders, coins, m.group(9) or "")
     except ValueError:
         return None
 
@@ -150,6 +152,8 @@ def summarize_workshop(runs, now=None):
 
     return {
         "每點體力換幾個（累計）": rate(runs),
+        "手動合成每點體力": rate([r for r in runs if r.how == "手動"]),
+        "自動合成每點體力": rate([r for r in runs if r.how == "自動"]),
         "今天拿到": f"{sum(r.coins for r in today)} 家園幣",
         "今天花的體力": f"{sum(r.energy for r in today)} 點",
         "最近 5 次每點體力": rate(runs[:5]),

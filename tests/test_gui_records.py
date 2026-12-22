@@ -68,7 +68,7 @@ try:
     check("還沒有檔案", records.load_workshop(path), [])
     now = datetime.now().replace(second=0, microsecond=0)
     B.record_run(path, datetime(2020, 12, 7, 22, 48), 72, 0, 0)
-    B.record_run(path, datetime(2020, 12, 8, 0, 16), 249, 7, 152)
+    B.record_run(path, datetime(2020, 12, 8, 0, 16), 249, 7, 152, "手動")
     B.record_run(path, now, 0, 1, 12)           # 只交單、沒花體力
     runs = records.load_workshop(path)
     check("讀到 3 列，最新在最前面", [(r.energy, r.orders, r.coins) for r in runs],
@@ -77,6 +77,10 @@ try:
     check("每點體力", [r.rate_text for r in runs], ["—", "0.61", "0.00"])
     s = records.summarize_workshop(runs)
     check("累計是總和相除，不是各次平均", s["每點體力換幾個（累計）"], f"{164 / 321:.2f}")
+    check("合成方式", [r.how for r in runs], ["自動", "手動", "自動"])
+    check("手動、自動分開算", (s["手動合成每點體力"], s["自動合成每點體力"]), ("0.61", f"{12 / 72:.2f}"))
+    old = records.parse_run("2026/12/16 22:55   135 點   5 張   106 個   0.79")
+    check("以前沒記合成方式的列照樣讀得到", (old.energy, old.coins, old.how), (135, 106, ""))
     check("今天", (s["今天拿到"], s["今天花的體力"]), ("12 家園幣", "0 點"))
     check("累計", (s["累計家園幣"], s["累計交單"]), ("164 個", "8 張"))
     check("空的", records.summarize_workshop([])["每點體力換幾個（累計）"], "—")

@@ -43,7 +43,8 @@ Double-click **開啟介面.command** in the main folder. Tabs for stage
 grinding, city war and the workshop share one Start / Pause / Stop bar; the
 last tab shows the records: per-stage time and attempts, and for the workshop
 the energy spent, orders delivered and coins earned per run. The
-workshop tab offers the same four run modes as `終端機版-工坊.command` and pins
+workshop tab offers the same four run modes as `終端機版-工坊.command`, a choice
+between the game's own auto-merge and the bot dragging the pieces itself, and pins
 the order it is currently working on above the log. The notifications tab
 picks which events (stuck, crashed, finished on its own, workshop energy) pop
 up on the Mac and, through the free ntfy app, on a phone. *Update* and *Check*

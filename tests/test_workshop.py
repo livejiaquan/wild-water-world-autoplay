@@ -1074,7 +1074,7 @@ check("A：沒拖到別的地方去（每次拖曳都有合成）",
       game.drags, sum(e.startswith("merge") for e in game.events))
 
 check("A：收工在工坊紀錄記一列（體力、交單、家園幣、每點體力）",
-      (game.record or "").splitlines()[2].split()[2:], ["6", "點", "2", "張", "50", "個", "8.33"])
+      (game.record or "").splitlines()[2].split()[2:], ["6", "點", "2", "張", "50", "個", "8.33", "手動"])
 
 # B. 乾跑：會點來認東西，但棋盤不變
 game = FakeGame(start, [(30, [("生魚片", 2)])], energy=6, webs={(1, 0)}, selected=(4, 3))
@@ -1933,6 +1933,60 @@ game.lose_gen_taps = {6}        # 第一批連點（第 3 下起）的中間掉�
 log = run(game, "--auto-merge")
 check("有一下遊戲沒收到：記下來並放慢連點", bool(re.search(r"1 下遊戲沒收到，間隔 0\.70 → 0\.85", log)), True)
 check("掉了一下也照樣交單", [e for e in game.events if "deliver" in e][:1], ["auto-deliver+30"])
+
+# 手動合成（--drag）----------------------------------------------------
+print("\n── 手動合成：同一台生產器做兩樣也不會互相合掉、記得到訂單紀錄 ──")
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("魚丸", 4), ("魚丸", 4)]), (20, [("魚餅", 3)])],
+                energy=30, selected=(4, 3))
+_pins, _tty = [], B.sys.stdout.isatty
+B.print = lambda *a, **k: _pins.append(" ".join(map(str, a)))
+B.sys.stdout.isatty = lambda: False
+try:
+    log = run(game)
+finally:
+    B.sys.stdout.isatty = _tty
+    del B.print
+check("手動：同一張單要兩個魚丸也做得到（自動合成留不住）",
+      sorted(e for e in game.events if e.startswith("deliver")), ["deliver+20", "deliver+30"])
+check("手動：體力剛好花 20（8 + 8 + 4）", 30 - game.energy, 20)
+_rows = list(csv.reader(io.StringIO(game.orders_csv or "")))
+check("手動：每張單記一列，最後一欄寫「手動」",
+      (_rows[:1] == [B.ORDERS_HEAD], sorted((r[1], r[-2], r[-1]) for r in _rows[1:])),
+      (True, [("20", "按完成", "手動"), ("30", "按完成", "手動")]))
+check("手動：兩張單的體力加起來就是這次花的", sum(int(r[4]) for r in _rows[1:]), 20)
+check("手動：介面頂端也有已花／預估", any("目前的目標：" in p and "已花 0／預估共" in p for p in _pins), True)
+check("手動：工坊紀錄記「手動」", (game.record or "").splitlines()[2].split()[-1], "手動")
+
+print("\n── 手動合成，遊戲的自動合成卻開著：停下來說 ──")
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("烤魚", 6)])], energy=60, selected=(4, 3))
+game.auto_merge = True
+log = run(game)
+check("選手動、遊戲在自動合：停下來，請她關掉或改選自動",
+      ("遊戲卻自己在合" in reason(log), "改選「自動」" in reason(log)), (True, True))
+check("選手動、遊戲在自動合：沒白花太多體力（≤ 6）", 60 - game.energy <= 6, True)
+game = FakeGame({(4, 3): ("魚桶", 4)}, [(30, [("烤魚丸", 5)])], energy=40, selected=(4, 3))
+log = run(game)
+check("選手動、遊戲沒開自動合成：不會誤停", ("自己變成" in log, "deliver+30" in game.events), (False, True))
+
+print("\n── 手動合成：原格有底圖、看起來還有東西，也知道合成功了 ──")
+game = FakeGame({(4, 3): ("魚桶", 4), (0, 0): ("魚", 1), (0, 1): ("魚", 1)},
+                [(30, [("生魚片", 2)])], energy=0, selected=(4, 3))
+game.stains = {(0, 0): ("玻璃", 1), (0, 1): ("玻璃", 1)}
+log = run(game)
+check("底圖格：合成一次就算成功、交得出去",
+      ("這次沒合成" in log, "合成功了" in log, "deliver+30" in game.events), (False, True, True))
+
+print("\n── 訂單紀錄.csv：舊檔案補上「合成方式」──")
+with tempfile.TemporaryDirectory() as _d:
+    _p = os.path.join(_d, B.ORDERS_CSV)
+    with open(_p, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows([B.ORDERS_HEAD[:-1], ["t", "30", "魚丸4", "8", "8", "", "", "1", "遊戲自動交"]])
+    B.upgrade_orders_csv(_p)
+    B.upgrade_orders_csv(_p)
+    with open(_p, encoding="utf-8-sig", newline="") as f:
+        _rows = list(csv.reader(f))
+    check("舊檔案：表頭補一欄、舊列補「自動」、重跑不會再補",
+          (_rows[0], _rows[1][-1], len(_rows[1])), (B.ORDERS_HEAD, "自動", len(B.ORDERS_HEAD)))
 
 print()
 if fails:

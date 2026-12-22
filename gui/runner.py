@@ -110,8 +110,11 @@ class Runner:
             cmd.append("--dry-run")
         self._spawn("siege", cmd, WATERBOT)
 
-    def start_workshop(self, mode="run"):
+    def start_workshop(self, mode="run", drag=False):
+        """drag：手動合成（程式自己拖曳，遊戲的自動合成要關掉）。只看不點什麼都不合，不用分。"""
         cmd = [self.python, "-u", "workshop_bot.py"] + WORKSHOP_FLAGS[mode]
+        if drag and mode != "look":
+            cmd.append("--drag")
         self._spawn("workshop", cmd, WATERBOT)
 
     def start_rank(self, apply=False):

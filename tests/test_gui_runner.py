@@ -135,6 +135,12 @@ for mode in ("look", "dry", "run", "nogen"):
 check("參數", [c for _, c, _ in seen],
       [["workshop_bot.py", "--look"], ["workshop_bot.py", "--dry-run"],
        ["workshop_bot.py"], ["workshop_bot.py", "--no-generate"]])
+seen.clear()
+for mode in ("look", "dry", "run", "nogen"):
+    r.start_workshop(mode, drag=True)
+check("手動合成：加 --drag（只看不點不用）", [c for _, c, _ in seen],
+      [["workshop_bot.py", "--look"], ["workshop_bot.py", "--dry-run", "--drag"],
+       ["workshop_bot.py", "--drag"], ["workshop_bot.py", "--no-generate", "--drag"]])
 check("在 waterbot 資料夾裡跑", {(k, d) for k, _, d in seen}, {("workshop", runner.WATERBOT)})
 r = runner.Runner()
 path = os.path.join(tmp, "fake.py")
