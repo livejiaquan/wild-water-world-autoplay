@@ -9,11 +9,13 @@ import os
 import sys
 
 import cv2
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "waterbot"))
 
 import siege   # noqa: E402
+import siege_vs   # noqa: E402
 
 FIX = os.path.join(HERE, "fixtures", "siege")
 fails = []
@@ -294,6 +296,57 @@ check("沒開「留在地圖」時照舊在視窗裡等", a.kind, "wait")
 sc = siege.read(cv2.imread(os.path.join(FIX, "fleets_repair_needed.jpg")))
 a = siege.plan(sc, None, stay_on_map=True)
 check("有要維修的 → 先按維修，不是關視窗", "維修" in a.why, True)
+
+print("\n── 跑馬燈蓋住「選擇艦隊」標題（她 12/24）：靠「遠征艦隊」那幾列認出來 ──")
+img = cv2.imread(os.path.join(FIX, "fleets_banner_title.jpg"))
+sc = siege.read(img)
+check("認得出艦隊視窗", sc.kind, "fleets")
+check("三支的倒數", [f.timer for f in sc.fleets], [10, 7, 11])
+check("找到出征鈕", sc.send_at is not None, True)
+a = siege.plan(sc, None, stay_on_map=True)
+check("三支都在倒數 → 按 ✕ 回地圖", a.why.endswith("按 ✕ 回地圖"), True)
+check("✕ 的位置（目視 764, 189）", sc.close_at is not None
+      and abs(sc.close_at[0] - 764) < 12 and abs(sc.close_at[1] - 189) < 12, True)
+
+
+def no_title_ocr(img, *a, **k):
+    return [i for i in _real_ocr(img, *a, **k) if "選擇艦隊" not in i[0]]
+
+
+for name in FLEETS:             # 每一張艦隊視窗都把標題拿掉，判斷和 ✕ 要跟原本一樣
+    img = cv2.imread(os.path.join(FIX, name + ".jpg"))
+    base, bare = siege.read(img), siege.read(img, ocr_fn=no_title_ocr)
+    check(f"{name} 沒有標題也判斷一樣", (bare.kind, summary(bare)), ("fleets", summary(base)))
+    check(f"{name} 沒有標題時 ✕ 偏差 <= 8px", bare.close_at is not None and
+          max(abs(p - q) for p, q in zip(bare.close_at, base.close_at)) <= 8, True)
+W0, H0 = 900, 1200
+row = [("遠征艦隊", 340, 270, 1.0), ("遠征艦隊", 340, 470, 1.0)]
+blank = np.zeros((H0, W0, 3), np.uint8)
+for label, items in (("只有一列", row[:1] + [("出征", 580, 940, 1.0)]),
+                     ("沒有出征也沒有艦隊詳情", row),
+                     ("沒有對齊", [row[0], ("遠征艦隊", 600, 470, 1.0), ("出征", 580, 940, 1.0)])):
+    check(f"{label} → 不算艦隊視窗", siege.read(blank, items, ocr_fn=lambda *a: []).kind, "unknown")
+sc = siege.read(blank, row + [("出征", 580, 940, 1.0)], ocr_fn=lambda *a: [])
+check("算艦隊視窗，但那裡沒有白色的 ✕ 就不點", (sc.kind, sc.close_at), ("fleets", None))
+
+print("\n── 用 VS 推算城市位置（正中央點不開時的備援）──")
+# (名牌, 城市本體) 的目視位置
+for name, label, body in (("map_vs_F7", (411, 661), (411, 705)),
+                          ("map_vs_crowded", (470, 655), (470, 705)),
+                          ("lowres_map_on_city", (222, 488), (222, 520)),
+                          ("map_target_list", (307, 870), (307, 920))):
+    img = cv2.imread(os.path.join(FIX, name + ".jpg"))
+    got = siege_vs.city_points(img, siege.CITY_CENTER)
+    tol = 0.02 * img.shape[0]
+    check(f"{name} 名牌和城市本體 {got}", got is not None and all(
+        abs(p - q) <= tol for g, want in zip(got, (label, body)) for p, q in zip(g, want)), True)
+for f in sorted(os.listdir(FIX)):
+    if "map_" not in f:
+        check(f"{f} 沒有 VS", siege_vs.find_vs(cv2.imread(os.path.join(FIX, f)), siege.CITY_CENTER), None)
+img = cv2.imread(os.path.join(FIX, "map_vs_F7.jpg"))
+far = np.roll(img, -int(0.13 * img.shape[0]), axis=0)      # 城市被推到上面去：可能是別座城
+check("離中央太遠的不點", (siege_vs.find_vs(far, siege.CITY_CENTER) is not None,
+                      siege_vs.city_points(far, siege.CITY_CENTER)), (True, None))
 
 # 鏡頭停在城市上：點的位置要落在「堡壘F2」標籤上（OCR 量到 0.49, 0.51）
 img = cv2.imread(os.path.join(FIX, "lowres_map_on_city.jpg"))

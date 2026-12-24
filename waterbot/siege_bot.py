@@ -29,6 +29,7 @@ import time
 from datetime import datetime
 
 import siege
+import siege_vs
 from bot import (APP_HINTS, keep_awake, notify, pick_window)
 from keys import Keys
 from ocr import ocr
@@ -50,6 +51,7 @@ GO_FRONT_AFTER = 1      # 前往／進攻按過幾次沒效，下一次改用前
 WRONG_CITY_CONFIRM = 2  # 連續幾次讀到同一個「錯的城市」才算數（實測 F 會被讀成 P）
 UNCLEAR_TITLE_MAX = 6   # 標題連續幾次讀不清楚，就當成正中央那座城、直接按前往
 CENTRE_MISS_WARN = 4    # 點正中央幾次都沒叫出彈窗，就通知使用者把鏡頭移回城市
+CENTRE_RETAP = 2.0      # 點了城市之後至少等幾秒，小視窗還沒出來才再點（太快的第二下可能把剛開的關掉）
 CENTRE_MISS_PAUSE = 5   # 之後每次點正中央之間等幾秒（不要一直亂點地圖）
 UNKNOWN_WARN = 30       # 連續幾秒看不懂畫面就通知（不亂點，等人處理）
 REWARD_OPEN_RETRY = 60  # 點了城戰圖示卻沒看到面板，多久後再試
@@ -155,6 +157,7 @@ def main():
     unclear_title = 0        # 標題連續讀不清楚幾次
     centre_misses = 0        # 點正中央後連續幾次沒叫出彈窗
     centre_warned = False
+    centre_at = None         # 上次點城市叫小視窗：(時間, 位置, 說明)，小視窗出來就清掉
     city_seen = None         # 最近一次彈窗讀到的城市名
     unknown_since = None     # 從什麼時候開始看不懂畫面
     unknown_warned = False
@@ -253,7 +256,10 @@ def main():
         if screen.kind in ("city", "fleets"):
             if centre_misses >= CENTRE_MISS_WARN:
                 log.say("✅ 又叫得出彈窗了，繼續")
-            centre_misses, centre_warned = 0, False
+            if centre_at:
+                log.line(f"小視窗出來了：第 {centre_misses} 次點擊後 {time.time() - centre_at[0]:.1f} 秒，"
+                         f"落點 {centre_at[1]}（{centre_at[2]}）")
+            centre_misses, centre_warned, centre_at = 0, False, None
         if screen.kind == "city" and screen.city and screen.city != city_seen:
             city_seen = screen.city
             log.line(f"彈窗城市：{screen.city}")
@@ -434,6 +440,23 @@ def main():
             reason = act.why
             break
 
+        # 點城市叫小視窗：先等它開，沒開才再點，而且換位置（12/2–12/8 有 5 次鏡頭沒跑掉、
+        # 小視窗卻沒開）。前兩次點正中央，之後用 VS 找城市，輪流點城市本體、名牌、正中央
+        if act.kind == "tap" and act.why.startswith("鏡頭已經在城市上"):
+            if centre_at and time.time() - centre_at[0] < CENTRE_RETAP:
+                time.sleep(0.2)
+                continue
+            spot, vs = "正中央", None
+            if centre_misses >= 2:
+                vs = siege_vs.city_points(img, siege.CITY_CENTER)
+                turn = (centre_misses - 2) % 3
+                if vs and turn < 2:
+                    act.at, spot = ((vs[1], "VS 下方的城市本體"), (vs[0], "VS 下方的名牌"))[turn]
+            if centre_at:
+                log.line(f"第 {centre_misses} 次點 {centre_at[1]}（{centre_at[2]}）"
+                         f"{time.time() - centre_at[0]:.1f} 秒後小視窗還沒出來"
+                         + ("，換個位置點" if spot != centre_at[2] else ""))
+
         # 同一個動作一直重複 = 點了沒生效
         if act.why == last_why and act.kind == "tap":
             same += 1
@@ -534,12 +557,19 @@ def main():
                 opening_until = time.time() + OPENING_FOR
             next_peek = time.time() + PEEK_EVERY
             centre_misses += 1
+            centre_at = (time.time(), act.at, spot)
             if centre_misses >= CENTRE_MISS_WARN:
                 if not centre_warned:
-                    log.say(f"點畫面正中央 {centre_misses} 次都沒叫出城市彈窗。"
-                            f"請把鏡頭移回目標城市上，程式會繼續試")
-                    log.snapshot(img, "siege_centre_miss", items, "正中央叫不出彈窗")
-                    notify("城戰派兵", "點畫面中央叫不出城市，請把鏡頭移回目標城市")
+                    if vs:      # VS 就在中央附近：鏡頭沒跑掉，不要叫她移鏡頭
+                        log.say(f"點城市 {centre_misses} 次小視窗都沒打開（城市還在畫面中央，"
+                                f"不用移鏡頭），程式會換位置繼續點")
+                        notify("城戰派兵", "點了城市但小視窗沒打開，程式會換位置繼續點，不用移鏡頭")
+                    else:
+                        log.say(f"點畫面正中央 {centre_misses} 次都沒叫出城市彈窗。"
+                                f"請把鏡頭移回目標城市上，程式會繼續試")
+                        notify("城戰派兵", "點畫面中央叫不出城市，請把鏡頭移回目標城市")
+                    log.snapshot(img, "siege_centre_miss", items,
+                                 f"叫不出彈窗，這次點 {act.at}（{spot}），VS 推算 {vs or '沒看到'}")
                     centre_warned = True
                 time.sleep(CENTRE_MISS_PAUSE)
         time.sleep(SETTLE)

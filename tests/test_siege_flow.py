@@ -123,7 +123,7 @@ class FakeGame:
 REAL_PLAN = siege.plan
 
 
-def run(game, seconds=3.0, target=None, extra=(), ocr=None):
+def run(game, seconds=3.0, target=None, extra=(), ocr=None, retap=0.02, vs=None):
     """用假遊戲跑真正的 main()。回傳 (是否收工, 印出來的訊息)。"""
     tmp = tempfile.mkdtemp()
     said = []
@@ -132,6 +132,7 @@ def run(game, seconds=3.0, target=None, extra=(), ocr=None):
         siege_bot.STOP_FILE = os.path.join(tmp, "STOP")
         siege_bot.SETTLE = 0.02
         siege_bot.CENTRE_MISS_PAUSE = 0.02
+        siege_bot.CENTRE_RETAP = retap
         siege_bot.HOLD_AFTER_LEAVE = 0.05
         # 假遊戲預設讀不到左下角「我的艦隊」（panel=False）：隔多久進去看一次縮短，
         # 這些情境要驗的是派兵本身
@@ -145,6 +146,7 @@ def run(game, seconds=3.0, target=None, extra=(), ocr=None):
         siege_bot.img_scale = lambda win, img: 1.0
         siege_bot.ocr = ocr or (lambda img, *a, **k: [])
         siege_bot.HOLD_PEEK = 0.02
+        siege_bot.siege_vs = types.SimpleNamespace(city_points=lambda img, c: vs)
         siege_bot.covered_by = lambda *a, **k: []
         siege_bot.keep_awake = lambda: None
         siege_bot.notify = lambda *a: said.append(("通知",) + a)
@@ -230,6 +232,61 @@ check("只點過正中央，沒亂點別的", {at for _, at in game.log}, {CENTE
 check("有跳通知請人把鏡頭移回去", any("鏡頭" in s[2] for s in said if s[0] == "通知"),
       True)
 check("沒有自己放棄（等使用者移好）", finished, True)   # 由測試的 STOP 檔結束
+
+print("\n── 小視窗開得慢，太快點第二下會把它關掉：要等它開 ──")
+
+
+class SlowPopup(FakeGame):
+    """點城市 0.3 秒後小視窗才出來；出來之前又點一下就取消（推測的行為，12/3 那幾次）。"""
+    due = None
+
+    def screen(self):
+        if self.due and time.time() >= self.due:
+            self.due, self.kind = None, "city"
+        return super().screen()
+
+    def tap(self, at):
+        if self.kind == "map" and at == CENTER_AT:
+            self.log.append(("map", at))
+            self.due = None if self.due else time.time() + 0.3
+        else:
+            super().tap(at)
+
+
+game = SlowPopup(centred=True)
+finished, said = run(game, retap=0.8)
+check("第一次點完就等到小視窗，沒有多點", [at for _, at in game.log[:2]], [CENTER_AT, GO_AT])
+check("有派出去", game.f[1]["sent"] >= 1, True)
+
+print("\n── 正中央被船擋住點不開：改點 VS 下方的城市本體，通知不叫她移鏡頭 ──")
+VS_LABEL, VS_BODY = (455, 820), (455, 870)
+
+
+class ShipInTheWay(FakeGame):
+    opens_at = VS_BODY
+
+    def tap(self, at):
+        if self.kind == "map" and at in (CENTER_AT, VS_LABEL, VS_BODY):
+            self.log.append(("map", at))
+            if at == self.opens_at:
+                self.kind = "city"
+        else:
+            super().tap(at)
+
+
+game = ShipInTheWay(centred=True)
+finished, said = run(game, vs=(VS_LABEL, VS_BODY))
+check("先點兩次正中央，再點城市本體、按前往",
+      [at for _, at in game.log[:4]], [CENTER_AT, CENTER_AT, VS_BODY, GO_AT])
+check("有派出去", game.f[1]["sent"] >= 1, True)
+game = ShipInTheWay(centred=True)
+game.opens_at = None
+finished, said = run(game, seconds=1.0, vs=(VS_LABEL, VS_BODY))
+check("都點不開：三個位置輪流點，不點別的", {at for _, at in game.log}, {CENTER_AT, VS_LABEL, VS_BODY})
+check("通知說不用移鏡頭", ["不用移鏡頭" in s[2] for s in said if s[0] == "通知"][:1], [True])
+game = FakeGame(centred=True)
+finished, said = run(game, vs=(VS_LABEL, VS_BODY))
+check("正中央點得開就不用 VS", any(at in (VS_LABEL, VS_BODY) for _, at in game.log), False)
 
 print("\n── 有指定目標，但正中央是別的城市 ──")
 game = FakeGame(centred=True)

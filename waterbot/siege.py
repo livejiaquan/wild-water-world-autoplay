@@ -357,6 +357,45 @@ def _close_x(img, top_y):
     return int(0.88 * w), int(top_y)
 
 
+# 右上角 ✕ 相對於第一列「遠征艦隊」字樣的位置，單位是一列的高度。
+# 11 張圖（444 寬錄影到她的 Mac）量到 2.04–2.05、0.38–0.40
+CLOSE_RIGHT, CLOSE_UP = 2.045, 0.39
+
+
+def _fleet_rows(items, w, h):
+    """「遠征艦隊」每一列的位置 [(y, x), …]，由上到下。"""
+    rows = []
+    for y, x in sorted((y, x) for t, x, y, c in items
+                       if ("遠征" in t or "远征" in t) and 0.15 < y / h < 0.75):
+        # 同一列可能被讀成兩段，距離太近的合併
+        if not rows or y - rows[-1][0] > 0.05 * h:
+            rows.append((y, x))
+    return rows
+
+
+def _rows_are_dialog(items, rows, w, h):
+    """標題被跑馬燈蓋住時，靠內容認選擇艦隊視窗（她 12/24 的截圖）：
+    兩列以上左右對齊的「遠征艦隊」，下面有「出征」或「艦隊詳情」。"""
+    if len(rows) < 2 or max(x for _, x in rows) - min(x for _, x in rows) > 0.05 * w:
+        return False
+    return any(re.sub(r"\s+", "", t) in ("出征", "艦隊詳情", "舰队详情")
+               and rows[-1][0] < y < 0.9 * h for t, x, y, c in items)
+
+
+def _close_from_rows(img, rows):
+    """標題讀不到時，用艦隊列推算 ✕ 的位置。那裡沒有白色的 ✕ 就回 None（不亂點）。"""
+    d = (rows[-1][0] - rows[0][0]) / (len(rows) - 1)
+    if len(rows) == 2 and d > 0.2 * img.shape[0]:
+        d /= 2                                 # 中間那一列沒讀到
+    x, y, r = rows[0][1] + CLOSE_RIGHT * d, rows[0][0] - CLOSE_UP * d, 0.13 * d
+    y0, x0 = max(0, int(y - r)), max(0, int(x - r))
+    hsv = cv2.cvtColor(img[y0:int(y + r), x0:int(x + r)], cv2.COLOR_BGR2HSV)
+    ys, xs = np.nonzero((hsv[..., 1] <= 50) & (hsv[..., 2] >= 225))
+    if len(xs) < 0.1 * hsv.shape[0] * hsv.shape[1]:
+        return None
+    return int(x0 + xs.mean()), int(y0 + ys.mean())
+
+
 def _dialog_close(img, title):
     """選擇艦隊視窗右上角的白色 ✕。回傳位置，找不到回 None。
 
@@ -551,22 +590,15 @@ def read(img, items=None, ocr_fn=ocr, want_list=True):
                            size=(w, h))
 
     # ---- 選擇艦隊視窗
-    dialog = _find(items, "選擇艦隊", "选择舰队")
-    if dialog:
-        anchors = sorted((y, x) for t, x, y, c in items
-                         if ("遠征" in t or "远征" in t) and 0.15 < y / h < 0.75)
-        # 同一列可能被讀成兩段，距離太近的合併
-        rows = []
-        for y, x in anchors:
-            if not rows or y - rows[-1][0] > 0.05 * h:
-                rows.append((y, x))
+    dialog, rows = _find(items, "選擇艦隊", "选择舰队"), _fleet_rows(items, w, h)
+    if dialog or _rows_are_dialog(items, rows, w, h):
         fleets = [_read_row(img, x, y, i + 1, ocr_fn)
                   for i, (y, x) in enumerate(rows)]
         send = _find(items, "出征")
         return SiegeScreen(
             kind="fleets", fleets=fleets,
             send_at=(send[1], send[2]) if send else None,
-            close_at=_dialog_close(img, dialog),
+            close_at=_dialog_close(img, dialog) if dialog else _close_from_rows(img, rows),
             toast=toast[0] if toast else None, size=(w, h))
 
     # ---- 城市彈窗
