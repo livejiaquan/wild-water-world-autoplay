@@ -253,6 +253,9 @@ def main():
                 log.line("艦隊讀值：")
                 for f in screen.fleets:
                     log.line("   " + f.detail())
+        # 小視窗是不是剛才那一下叫出來的。要從最後一次點擊算：每次隔 CENTRE_RETAP 才再點，
+        # 第三、四下才點開的話，從第一下算早就過了 OPENING_FOR，會誤當成使用者自己開的
+        just_called = centre_at is not None and time.time() - centre_at[0] < OPENING_FOR
         if screen.kind in ("city", "fleets"):
             if centre_misses >= CENTRE_MISS_WARN:
                 log.say("✅ 又叫得出彈窗了，繼續")
@@ -334,7 +337,7 @@ def main():
             map_sig = mf
             log.line("地圖上的我的艦隊：" + ("讀不到" if not mf else "／".join(mf)))
         if screen.kind == "city":
-            own_popup, popup_gone = own_popup or now < opening_until, 0
+            own_popup, popup_gone = own_popup or just_called or now < opening_until, 0
         elif own_popup and screen.kind == "map" and not mf and popup_gone + 1 < POPUP_GONE:
             # 彈窗會蓋住左下角「我的艦隊」，看不到那一排的「地圖」多半是彈窗沒認出來
             # （她 12/22：跑馬燈蓋住標題）。讀錯一張就忘記彈窗是自己開的，之後就不敢按前往
@@ -443,7 +446,8 @@ def main():
         # 點城市叫小視窗：先等它開，沒開才再點，而且換位置（12/2–12/8 有 5 次鏡頭沒跑掉、
         # 小視窗卻沒開）。前兩次點正中央，之後用 VS 找城市，輪流點城市本體、名牌、正中央
         if act.kind == "tap" and act.why.startswith("鏡頭已經在城市上"):
-            if centre_at and time.time() - centre_at[0] < CENTRE_RETAP:
+            pause = CENTRE_MISS_PAUSE if centre_misses >= CENTRE_MISS_WARN else CENTRE_RETAP
+            if centre_at and time.time() - centre_at[0] < pause:
                 time.sleep(0.2)
                 continue
             spot, vs = "正中央", None
@@ -571,7 +575,6 @@ def main():
                     log.snapshot(img, "siege_centre_miss", items,
                                  f"叫不出彈窗，這次點 {act.at}（{spot}），VS 推算 {vs or '沒看到'}")
                     centre_warned = True
-                time.sleep(CENTRE_MISS_PAUSE)
         time.sleep(SETTLE)
 
     kb.restore()

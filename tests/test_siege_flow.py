@@ -131,7 +131,7 @@ def run(game, seconds=3.0, target=None, extra=(), ocr=None, retap=0.02, vs=None)
         siege_bot.OUT = tmp
         siege_bot.STOP_FILE = os.path.join(tmp, "STOP")
         siege_bot.SETTLE = 0.02
-        siege_bot.CENTRE_MISS_PAUSE = 0.02
+        siege_bot.CENTRE_MISS_PAUSE = 0.1
         siege_bot.CENTRE_RETAP = retap
         siege_bot.HOLD_AFTER_LEAVE = 0.05
         # 假遊戲預設讀不到左下角「我的艦隊」（panel=False）：隔多久進去看一次縮短，
@@ -202,6 +202,10 @@ def common(game):
     check("第一次出征前，受損又被勾著的第一支已經送修或取消",
           any(at in ((620, ROW_Y[0]), (100, ROW_Y[0]))
               for _, at in game.log[:first_send]), True)
+
+
+def taps(game, at):
+    return sum(1 for _, a in game.log if a == at)
 
 
 def gos_before_dialog(game):
@@ -284,6 +288,41 @@ game.opens_at = None
 finished, said = run(game, seconds=1.0, vs=(VS_LABEL, VS_BODY))
 check("都點不開：三個位置輪流點，不點別的", {at for _, at in game.log}, {CENTER_AT, VS_LABEL, VS_BODY})
 check("通知說不用移鏡頭", ["不用移鏡頭" in s[2] for s in said if s[0] == "通知"][:1], [True])
+
+
+class LateBody(ShipInTheWay):
+    """第三下（城市本體）才點開，而且小視窗過了「從第一下算的 OPENING_FOR」才出現。"""
+    due = first = None
+
+    def screen(self):
+        if self.due and time.time() >= self.due:
+            self.due, self.kind = None, "city"
+        return FakeGame.screen(self)
+
+    def tap(self, at):
+        self.first = self.first or time.time()
+        super().tap(at)
+        if self.kind == "city" and at == VS_BODY:
+            self.kind = "map"
+            self.due = max(time.time(), self.first + siege_bot.OPENING_FOR) + 0.1
+
+
+saved_open = siege_bot.OPENING_FOR
+siege_bot.OPENING_FOR = 1.35
+game = LateBody(centred=True, panel=True)
+siege_bot_peek = game.screen
+
+
+def slow_peek():
+    siege_bot.PEEK_EVERY = 20                      # 跟實際一樣，不會馬上又去點
+    return siege_bot_peek()
+
+
+game.screen = slow_peek
+finished, said = run(game, seconds=3.5, retap=0.5, vs=(VS_LABEL, VS_BODY))
+siege_bot.OPENING_FOR = saved_open
+check("第三下才點開的小視窗也算自己開的，會按前往", taps(game, GO_AT) >= 1, True)
+check("有派出去", game.f[1]["sent"] >= 1, True)
 game = FakeGame(centred=True)
 finished, said = run(game, vs=(VS_LABEL, VS_BODY))
 check("正中央點得開就不用 VS", any(at in (VS_LABEL, VS_BODY) for _, at in game.log), False)
@@ -309,10 +348,6 @@ check("前往最多按幾次就放棄", gos <= siege_bot.GO_WITHOUT_DIALOG + 1, 
 check("有跳通知請人看", any(s[0] == "通知" for s in said), True)
 
 # ---- 留在地圖上：左下角「我的艦隊」有一支空閒中才去點城市 ----
-def taps(game, at):
-    return sum(1 for _, a in game.log if a == at)
-
-
 print("\n── 留在地圖：三支都在忙，什麼都不點 ──")
 game = FakeGame(panel=True)
 for x in game.f:
